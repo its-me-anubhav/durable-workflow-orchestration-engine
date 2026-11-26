@@ -1,0 +1,134 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum WorkflowStatus {
+  PENDING
+  RUNNING
+  PAUSED
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum TaskStatus {
+  PENDING
+  READY
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum AttemptStatus {
+  RUNNING
+  SUCCEEDED
+  FAILED
+  TIMED_OUT
+  CANCELLED
+}
+
+model WorkflowDefinition {
+  id             String        @id @default(uuid()) @db.Uuid
+  name           String        @db.VarChar(100)
+  version        Int
+  definitionJson Json
+  createdAt      DateTime      @default(now())
+  runs           WorkflowRun[]
+
+  @@unique([name, version])
+  @@index([name])
+}
+
+model WorkflowRun {
+  id                String             @id @default(uuid()) @db.Uuid
+  definitionId      String             @db.Uuid
+  definitionVersion Int
+  status            WorkflowStatus     @default(PENDING)
+  idempotencyKey    String?            @unique @db.VarChar(128)
+  inputJson         Json
+  outputJson        Json?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  startedAt         DateTime?
+  finishedAt        DateTime?
+  definition        WorkflowDefinition @relation(fields: [definitionId], references: [id], onDelete: Restrict)
+  tasks             TaskRun[]
+  events            WorkflowEvent[]
+
+  @@index([status, createdAt])
+  @@index([definitionId])
+}
+
+model TaskRun {
+  id            String           @id @default(uuid()) @db.Uuid
+  workflowRunId String           @db.Uuid
+  taskKey       String           @db.VarChar(100)
+  taskType      String           @db.VarChar(100)
+  status        TaskStatus       @default(PENDING)
+  inputJson     Json
+  outputJson    Json?
+  attemptCount  Int              @default(0)
+  maxAttempts   Int              @default(3)
+  retryAt       DateTime?
+  leaseUntil    DateTime?
+  workerId      String?          @db.VarChar(128)
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  startedAt     DateTime?
+  finishedAt    DateTime?
+  workflowRun   WorkflowRun      @relation(fields: [workflowRunId], references: [id], onDelete: Cascade)
+  attempts      TaskAttempt[]
+  events        WorkflowEvent[]
+  dependencies  TaskDependency[] @relation("TaskDependencies")
+  dependents    TaskDependency[] @relation("DependentTasks")
+
+  @@unique([workflowRunId, taskKey])
+  @@index([status, retryAt])
+  @@index([leaseUntil])
+  @@index([workflowRunId, status])
+}
+
+model TaskDependency {
+  taskRunId          String  @db.Uuid
+  dependsOnTaskRunId String  @db.Uuid
+  taskRun            TaskRun @relation("TaskDependencies", fields: [taskRunId], references: [id], onDelete: Cascade)
+  dependsOnTaskRun   TaskRun @relation("DependentTasks", fields: [dependsOnTaskRunId], references: [id], onDelete: Cascade)
+
+  @@id([taskRunId, dependsOnTaskRunId])
+  @@index([dependsOnTaskRunId])
+}
+
+model TaskAttempt {
+  id            String        @id @default(uuid()) @db.Uuid
+  taskRunId     String        @db.Uuid
+  attemptNumber Int
+  status        AttemptStatus @default(RUNNING)
+  startedAt     DateTime      @default(now())
+  finishedAt    DateTime?
+  errorCode     String?       @db.VarChar(100)
+  errorMessage  String?       @db.Text
+  taskRun       TaskRun       @relation(fields: [taskRunId], references: [id], onDelete: Cascade)
+
+  @@unique([taskRunId, attemptNumber])
+  @@index([taskRunId, startedAt])
+}
+
+model WorkflowEvent {
+  id            String      @id @default(uuid()) @db.Uuid
+  workflowRunId String      @db.Uuid
+  taskRunId     String?     @db.Uuid
+  eventType     String      @db.VarChar(100)
+  payloadJson   Json
+  createdAt     DateTime    @default(now())
+  workflowRun   WorkflowRun @relation(fields: [workflowRunId], references: [id], onDelete: Cascade)
+  taskRun       TaskRun?    @relation(fields: [taskRunId], references: [id], onDelete: Cascade)
+
+  @@index([workflowRunId, createdAt])
+  @@index([taskRunId, createdAt])
+}

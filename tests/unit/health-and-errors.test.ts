@@ -1,0 +1,81 @@
+import request from 'supertest';
+import { describe, expect, it } from 'vitest';
+import { createApp } from '../../src/app';
+import { BadRequestError } from '../../src/errors/app-error';
+
+describe('Foundation API: health, request IDs, and error middleware', () => {
+  it('GET /health returns 200 and preserves incoming x-request-id', async () => {
+    const app = createApp();
+    const res = await request(app).get('/health').set('x-request-id', 'req-test-123');
+
+    expect(res.status).toBe(200);
+    expect(res.headers['x-request-id']).toBe('req-test-123');
+    expect(res.body).toMatchObject({
+      status: 'ok',
+      service: 'durable-workflow-engine-api',
+      requestId: 'req-test-123',
+    });
+  });
+
+  it('unknown routes return structured 404 JSON error', async () => {
+    const app = createApp();
+    const res = await request(app).get('/does-not-exist');
+
+    expect(res.status).toBe(404);
+    expect(res.body).toMatchObject({
+      error: {
+        code: 'ROUTE_NOT_FOUND',
+      },
+    });
+    expect(res.body.error.requestId).toBeTypeOf('string');
+  });
+
+  it('malformed JSON body returns structured 400 INVALID_JSON error', async () => {
+    const app = createApp();
+    const res = await request(app)
+      .post('/health')
+      .set('Content-Type', 'application/json')
+      .send('{"broken":');
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({
+      error: {
+        code: 'INVALID_JSON',
+      },
+    });
+  });
+
+  it('unhandled errors return 500 without leaking internal stack traces', async () => {
+    const express = (await import('express')).default;
+    const { errorMiddleware } = await import('../../src/errors/app-error');
+    const testApp = express();
+    testApp.get('/boom', () => {
+      throw new Error('SELECT * FROM secret_table WHERE password = 123');
+    });
+    testApp.get('/bad', () => {
+      throw new BadRequestError('Invalid field');
+    });
+    testApp.use(errorMiddleware);
+
+    const boomRes = await request(testApp).get('/boom');
+    expect(boomRes.status).toBe(500);
+    expect(boomRes.body.error.message).toBe('An unexpected error occurred');
+    expect(JSON.stringify(boomRes.body)).not.toContain('secret_table');
+
+    const badRes = await request(testApp).get('/bad');
+    expect(badRes.status).toBe(400);
+    expect(badRes.body.error.code).toBe('BAD_REQUEST');
+
+    const { z } = await import('zod');
+    const zodApp = express();
+    zodApp.get('/zod', () => {
+      z.object({ name: z.string().min(1) }).parse({ name: '' });
+    });
+    zodApp.use(errorMiddleware);
+
+    const zodRes = await request(zodApp).get('/zod');
+    expect(zodRes.status).toBe(400);
+    expect(zodRes.body.error.code).toBe('VALIDATION_ERROR');
+    expect(zodRes.body.error.details).toHaveLength(1);
+  });
+});
