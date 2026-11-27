@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { PermanentTaskError } from '../../errors/task-error';
 import { TaskExecutionContext } from '../task-registry';
+import { maybeThrowSimulatedTransientFailure } from './transient-simulation';
 
 /**
  * Simulates document transformation/extraction using validated upstream data.
@@ -8,6 +9,7 @@ import { TaskExecutionContext } from '../task-registry';
 export async function processDocumentHandler(
   ctx: TaskExecutionContext,
 ): Promise<Record<string, unknown>> {
+  maybeThrowSimulatedTransientFailure(ctx);
   const validateOutput = ctx.dependencyOutputs['validate'];
   const documentId =
     (typeof validateOutput?.documentId === 'string' && validateOutput.documentId) ||

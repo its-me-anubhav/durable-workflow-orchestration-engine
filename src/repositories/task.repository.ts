@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { ConflictError } from '../errors/app-error';
+import { TerminalFailureReason } from '../services/retry-policy.service';
 import { assertTaskTransition, assertWorkflowTransition } from '../services/state-machine.service';
 import { TaskStatus, WorkflowStatus } from '../types/workflow.types';
 import { prisma } from './prisma';
@@ -33,12 +34,27 @@ export interface CompleteTaskResult {
   workflowCompleted: boolean;
 }
 
+export interface ScheduleTaskRetryParams {
+  taskRunId: string;
+  attemptId: string;
+  workerId: string;
+  errorCode: string;
+  errorMessage: string;
+  delayMs: number;
+  retryAt: Date;
+}
+
+export interface ScheduleTaskRetryResult {
+  retryAt: Date;
+}
+
 export interface FailTaskTerminalParams {
   taskRunId: string;
   attemptId: string;
   workerId: string;
   errorCode: string;
   errorMessage: string;
+  reason?: TerminalFailureReason;
 }
 
 export interface FailTaskTerminalResult {
@@ -48,6 +64,7 @@ export interface FailTaskTerminalResult {
 export interface TaskRepository {
   claimNextTask(params: ClaimNextTaskParams): Promise<ClaimedTask | null>;
   completeTask(params: CompleteTaskParams): Promise<CompleteTaskResult>;
+  scheduleTaskRetry(params: ScheduleTaskRetryParams): Promise<ScheduleTaskRetryResult>;
   failTaskTerminal(params: FailTaskTerminalParams): Promise<FailTaskTerminalResult>;
 }
 
@@ -229,7 +246,6 @@ export const prismaTaskRepository: TaskRepository = {
         },
       });
 
-      // Find downstream tasks waiting on this task and promote those whose parents are all COMPLETED.
       const downstreamEdges = await tx.taskDependency.findMany({
         where: { dependsOnTaskRunId: task.id },
         include: {
@@ -276,7 +292,6 @@ export const prismaTaskRepository: TaskRepository = {
         unblockedTaskKeys.push(dependent.taskKey);
       }
 
-      // Check whether every task in the workflow run has now completed.
       const workflowTasks = await tx.taskRun.findMany({
         where: { workflowRunId: task.workflowRunId },
         select: { taskKey: true, status: true, outputJson: true },
@@ -318,7 +333,76 @@ export const prismaTaskRepository: TaskRepository = {
     });
   },
 
-  async failTaskTerminal({ taskRunId, attemptId, workerId, errorCode, errorMessage }) {
+  async scheduleTaskRetry({
+    taskRunId,
+    attemptId,
+    workerId,
+    errorCode,
+    errorMessage,
+    delayMs,
+    retryAt,
+  }) {
+    return prisma.$transaction(async (tx) => {
+      const task = await tx.taskRun.findUnique({
+        where: { id: taskRunId },
+      });
+
+      if (!task) {
+        throw new ConflictError(`TaskRun "${taskRunId}" not found`, 'TASK_NOT_FOUND');
+      }
+      if (task.status !== 'RUNNING' || task.workerId !== workerId) {
+        throw new ConflictError(
+          `TaskRun "${taskRunId}" is no longer owned by worker "${workerId}"`,
+          'LEASE_LOST',
+        );
+      }
+
+      assertTaskTransition(task.status as TaskStatus, 'READY');
+
+      const now = new Date();
+      await tx.taskRun.update({
+        where: { id: taskRunId },
+        data: {
+          status: 'READY',
+          retryAt,
+          leaseUntil: null,
+          workerId: null,
+        },
+      });
+
+      await tx.taskAttempt.update({
+        where: { id: attemptId },
+        data: {
+          status: 'FAILED',
+          finishedAt: now,
+          errorCode,
+          errorMessage,
+        },
+      });
+
+      await tx.workflowEvent.create({
+        data: {
+          workflowRunId: task.workflowRunId,
+          taskRunId: task.id,
+          eventType: 'TASK_RETRY_SCHEDULED',
+          payloadJson: {
+            taskKey: task.taskKey,
+            attemptId,
+            attemptNumber: task.attemptCount,
+            maxAttempts: task.maxAttempts,
+            errorCode,
+            errorMessage,
+            delayMs,
+            retryAt: retryAt.toISOString(),
+          } as Prisma.InputJsonValue,
+        },
+      });
+
+      return { retryAt };
+    });
+  },
+
+  async failTaskTerminal({ taskRunId, attemptId, workerId, errorCode, errorMessage, reason }) {
     return prisma.$transaction(async (tx) => {
       const task = await tx.taskRun.findUnique({
         where: { id: taskRunId },
@@ -342,6 +426,7 @@ export const prismaTaskRepository: TaskRepository = {
         where: { id: taskRunId },
         data: {
           status: 'FAILED',
+          retryAt: null,
           leaseUntil: null,
           workerId: null,
           finishedAt: now,
@@ -366,6 +451,9 @@ export const prismaTaskRepository: TaskRepository = {
           payloadJson: {
             taskKey: task.taskKey,
             attemptId,
+            attemptNumber: task.attemptCount,
+            maxAttempts: task.maxAttempts,
+            reason: reason ?? 'NON_RETRYABLE_ERROR',
             errorCode,
             errorMessage,
           } as Prisma.InputJsonValue,
@@ -389,6 +477,7 @@ export const prismaTaskRepository: TaskRepository = {
             eventType: 'WORKFLOW_FAILED',
             payloadJson: {
               failedTaskKey: task.taskKey,
+              reason: reason ?? 'NON_RETRYABLE_ERROR',
               errorCode,
               errorMessage,
             } as Prisma.InputJsonValue,

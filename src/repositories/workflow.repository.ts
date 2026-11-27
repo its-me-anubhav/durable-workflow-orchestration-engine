@@ -242,9 +242,13 @@ export const prismaWorkflowRepository: WorkflowRepository = {
           },
         },
         attempts: {
-          orderBy: { attemptNumber: 'desc' },
-          take: 1,
+          orderBy: { attemptNumber: 'asc' },
           select: {
+            id: true,
+            attemptNumber: true,
+            status: true,
+            startedAt: true,
+            finishedAt: true,
             errorCode: true,
             errorMessage: true,
           },
@@ -253,7 +257,7 @@ export const prismaWorkflowRepository: WorkflowRepository = {
     });
 
     return rows.map((row) => {
-      const latestAttempt = row.attempts[0];
+      const latestAttempt = row.attempts[row.attempts.length - 1];
       const latestError =
         latestAttempt && (latestAttempt.errorCode || latestAttempt.errorMessage)
           ? {
@@ -276,6 +280,7 @@ export const prismaWorkflowRepository: WorkflowRepository = {
         leaseUntil: row.leaseUntil,
         workerId: row.workerId,
         dependsOnTaskKeys: row.dependencies.map((d) => d.dependsOnTaskRun.taskKey),
+        attempts: row.attempts,
         latestError,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,

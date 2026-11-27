@@ -2,10 +2,17 @@ import { parseWorkerEnv } from '../config/env';
 import { logger } from '../observability/logger';
 import { prisma } from '../repositories/prisma';
 import { prismaTaskRepository } from '../repositories/task.repository';
+import { RetryPolicyService } from '../services/retry-policy.service';
 import { createDefaultTaskRegistry } from './task-registry';
 import { WorkerRunner } from './worker-runner';
 
 const workerConfig = parseWorkerEnv(process.env);
+
+const retryPolicy = new RetryPolicyService({
+  initialDelayMs: workerConfig.RETRY_INITIAL_DELAY_MS,
+  maxDelayMs: workerConfig.RETRY_MAX_DELAY_MS,
+  backoffMultiplier: workerConfig.RETRY_BACKOFF_MULTIPLIER,
+});
 
 const runner = new WorkerRunner({
   workerId: workerConfig.WORKER_ID,
@@ -13,6 +20,7 @@ const runner = new WorkerRunner({
   leaseDurationMs: workerConfig.WORKER_LEASE_DURATION_MS,
   taskRepository: prismaTaskRepository,
   taskRegistry: createDefaultTaskRegistry(),
+  retryPolicy,
 });
 
 runner.start();

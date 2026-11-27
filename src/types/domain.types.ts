@@ -47,6 +47,16 @@ export interface WorkflowRunWithSummary extends WorkflowRunRecord {
   taskSummary: WorkflowTaskSummary;
 }
 
+export interface TaskAttemptRecord {
+  id: string;
+  attemptNumber: number;
+  status: string;
+  startedAt: Date;
+  finishedAt: Date | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+}
+
 export interface TaskRunRecord {
   id: string;
   workflowRunId: string;
@@ -61,6 +71,7 @@ export interface TaskRunRecord {
   leaseUntil: Date | null;
   workerId: string | null;
   dependsOnTaskKeys: string[];
+  attempts: TaskAttemptRecord[];
   latestError: {
     code: string | null;
     message: string | null;

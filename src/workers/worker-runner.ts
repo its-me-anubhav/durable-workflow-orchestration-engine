@@ -1,6 +1,6 @@
-import { TaskExecutionError } from '../errors/task-error';
 import { logger } from '../observability/logger';
 import { ClaimedTask, TaskRepository } from '../repositories/task.repository';
+import { RetryPolicyService } from '../services/retry-policy.service';
 import { TaskRegistry } from './task-registry';
 
 export interface WorkerRunnerOptions {
@@ -9,43 +9,19 @@ export interface WorkerRunnerOptions {
   leaseDurationMs: number;
   taskRepository: TaskRepository;
   taskRegistry: TaskRegistry;
+  retryPolicy?: RetryPolicyService;
 }
 
 export interface WorkerStats {
   processed: number;
   succeeded: number;
+  retried: number;
   failed: number;
-}
-
-function normalizeTaskError(err: unknown): {
-  code: string;
-  message: string;
-  retryable: boolean;
-} {
-  if (err instanceof TaskExecutionError) {
-    return {
-      code: err.code,
-      message: err.message,
-      retryable: err.retryable,
-    };
-  }
-  if (err instanceof Error) {
-    return {
-      code: 'UNHANDLED_TASK_ERROR',
-      message: err.message,
-      retryable: true,
-    };
-  }
-  return {
-    code: 'UNKNOWN_TASK_ERROR',
-    message: 'Unknown non-Error exception thrown by task handler',
-    retryable: true,
-  };
 }
 
 /**
  * Polls PostgreSQL for eligible tasks, executes allowlisted handlers,
- * and persists completion or failure state transitions transactionally.
+ * and persists completion, retry backoff schedules, or terminal failures.
  */
 export class WorkerRunner {
   private readonly workerId: string;
@@ -53,11 +29,12 @@ export class WorkerRunner {
   private readonly leaseDurationMs: number;
   private readonly taskRepository: TaskRepository;
   private readonly taskRegistry: TaskRegistry;
+  private readonly retryPolicy: RetryPolicyService;
 
   private running = false;
   private loopPromise: Promise<void> | null = null;
   private sleepAbortController: AbortController | null = null;
-  private readonly stats: WorkerStats = { processed: 0, succeeded: 0, failed: 0 };
+  private readonly stats: WorkerStats = { processed: 0, succeeded: 0, retried: 0, failed: 0 };
 
   constructor(options: WorkerRunnerOptions) {
     this.workerId = options.workerId;
@@ -65,6 +42,7 @@ export class WorkerRunner {
     this.leaseDurationMs = options.leaseDurationMs;
     this.taskRepository = options.taskRepository;
     this.taskRegistry = options.taskRegistry;
+    this.retryPolicy = options.retryPolicy ?? new RetryPolicyService();
   }
 
   getStats(): WorkerStats {
@@ -125,27 +103,62 @@ export class WorkerRunner {
         workflowCompleted: completion.workflowCompleted,
       });
     } catch (err) {
-      const normalized = normalizeTaskError(err);
-      this.stats.failed += 1;
+      const decision = this.retryPolicy.evaluate({
+        error: err,
+        attemptNumber: claimed.attemptNumber,
+        maxAttempts: claimed.maxAttempts,
+      });
 
+      if (decision.shouldRetry) {
+        this.stats.retried += 1;
+        await this.taskRepository.scheduleTaskRetry({
+          taskRunId: claimed.taskRunId,
+          attemptId: claimed.attemptId,
+          workerId: this.workerId,
+          errorCode: decision.errorCode,
+          errorMessage: decision.errorMessage,
+          delayMs: decision.delayMs,
+          retryAt: decision.retryAt,
+        });
+
+        logger.warn('Task attempt failed transiently; retry scheduled', {
+          workerId: this.workerId,
+          workflowId: claimed.workflowRunId,
+          taskId: claimed.taskRunId,
+          attemptId: claimed.attemptId,
+          taskKey: claimed.taskKey,
+          attemptNumber: claimed.attemptNumber,
+          maxAttempts: claimed.maxAttempts,
+          durationMs: Date.now() - startedAt,
+          errorCode: decision.errorCode,
+          delayMs: decision.delayMs,
+          retryAt: decision.retryAt.toISOString(),
+        });
+        return;
+      }
+
+      this.stats.failed += 1;
       await this.taskRepository.failTaskTerminal({
         taskRunId: claimed.taskRunId,
         attemptId: claimed.attemptId,
         workerId: this.workerId,
-        errorCode: normalized.code,
-        errorMessage: normalized.message,
+        errorCode: decision.errorCode,
+        errorMessage: decision.errorMessage,
+        reason: decision.reason,
       });
 
-      logger.error('Task attempt failed', {
+      logger.error('Task attempt failed terminally', {
         workerId: this.workerId,
         workflowId: claimed.workflowRunId,
         taskId: claimed.taskRunId,
         attemptId: claimed.attemptId,
         taskKey: claimed.taskKey,
         attemptNumber: claimed.attemptNumber,
+        maxAttempts: claimed.maxAttempts,
         durationMs: Date.now() - startedAt,
-        errorCode: normalized.code,
-        errorMessage: normalized.message,
+        reason: decision.reason,
+        errorCode: decision.errorCode,
+        errorMessage: decision.errorMessage,
       });
     }
   }

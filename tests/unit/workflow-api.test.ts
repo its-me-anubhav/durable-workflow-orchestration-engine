@@ -95,6 +95,7 @@ function createInMemoryRepos(): {
         leaseUntil: null,
         workerId: null,
         dependsOnTaskKeys: [...task.dependsOn],
+        attempts: [],
         latestError: null,
         createdAt: now,
         updatedAt: now,

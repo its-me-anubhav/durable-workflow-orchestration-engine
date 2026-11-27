@@ -38,7 +38,7 @@ model WorkflowDefinition {
   name           String        @db.VarChar(100)
   version        Int
   definitionJson Json
-  createdAt      DateTime      @default(now())
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
   runs           WorkflowRun[]
 
   @@unique([name, version])
@@ -53,10 +53,10 @@ model WorkflowRun {
   idempotencyKey    String?            @unique @db.VarChar(128)
   inputJson         Json
   outputJson        Json?
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
-  startedAt         DateTime?
-  finishedAt        DateTime?
+  createdAt         DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime           @updatedAt @db.Timestamptz(3)
+  startedAt         DateTime?          @db.Timestamptz(3)
+  finishedAt        DateTime?          @db.Timestamptz(3)
   definition        WorkflowDefinition @relation(fields: [definitionId], references: [id], onDelete: Restrict)
   tasks             TaskRun[]
   events            WorkflowEvent[]
@@ -75,13 +75,13 @@ model TaskRun {
   outputJson    Json?
   attemptCount  Int              @default(0)
   maxAttempts   Int              @default(3)
-  retryAt       DateTime?
-  leaseUntil    DateTime?
+  retryAt       DateTime?        @db.Timestamptz(3)
+  leaseUntil    DateTime?        @db.Timestamptz(3)
   workerId      String?          @db.VarChar(128)
-  createdAt     DateTime         @default(now())
-  updatedAt     DateTime         @updatedAt
-  startedAt     DateTime?
-  finishedAt    DateTime?
+  createdAt     DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime         @updatedAt @db.Timestamptz(3)
+  startedAt     DateTime?        @db.Timestamptz(3)
+  finishedAt    DateTime?        @db.Timestamptz(3)
   workflowRun   WorkflowRun      @relation(fields: [workflowRunId], references: [id], onDelete: Cascade)
   attempts      TaskAttempt[]
   events        WorkflowEvent[]
@@ -109,8 +109,8 @@ model TaskAttempt {
   taskRunId     String        @db.Uuid
   attemptNumber Int
   status        AttemptStatus @default(RUNNING)
-  startedAt     DateTime      @default(now())
-  finishedAt    DateTime?
+  startedAt     DateTime      @default(now()) @db.Timestamptz(3)
+  finishedAt    DateTime?     @db.Timestamptz(3)
   errorCode     String?       @db.VarChar(100)
   errorMessage  String?       @db.Text
   taskRun       TaskRun       @relation(fields: [taskRunId], references: [id], onDelete: Cascade)
@@ -125,7 +125,7 @@ model WorkflowEvent {
   taskRunId     String?     @db.Uuid
   eventType     String      @db.VarChar(100)
   payloadJson   Json
-  createdAt     DateTime    @default(now())
+  createdAt     DateTime    @default(now()) @db.Timestamptz(3)
   workflowRun   WorkflowRun @relation(fields: [workflowRunId], references: [id], onDelete: Cascade)
   taskRun       TaskRun?    @relation(fields: [taskRunId], references: [id], onDelete: Cascade)
 

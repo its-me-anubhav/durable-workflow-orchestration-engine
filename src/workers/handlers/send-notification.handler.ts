@@ -1,4 +1,5 @@
 import { TaskExecutionContext } from '../task-registry';
+import { maybeThrowSimulatedTransientFailure } from './transient-simulation';
 
 /**
  * Dispatches a completion notification using a deterministic idempotency key
@@ -7,6 +8,7 @@ import { TaskExecutionContext } from '../task-registry';
 export async function sendNotificationHandler(
   ctx: TaskExecutionContext,
 ): Promise<Record<string, unknown>> {
+  maybeThrowSimulatedTransientFailure(ctx);
   const recipient =
     typeof ctx.inputJson.submittedBy === 'string' && ctx.inputJson.submittedBy.trim().length > 0
       ? ctx.inputJson.submittedBy.trim()

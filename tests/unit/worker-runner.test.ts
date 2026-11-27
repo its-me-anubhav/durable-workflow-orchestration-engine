@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PermanentTaskError } from '../../src/errors/task-error';
+import { PermanentTaskError, TransientTaskError } from '../../src/errors/task-error';
 import { ClaimedTask, TaskRepository } from '../../src/repositories/task.repository';
+import { RetryPolicyService } from '../../src/services/retry-policy.service';
 import { createDefaultTaskRegistry, TaskRegistry } from '../../src/workers/task-registry';
 import { WorkerRunner } from '../../src/workers/worker-runner';
 
@@ -70,6 +71,7 @@ describe('WorkerRunner', () => {
     const repo: TaskRepository = {
       claimNextTask: vi.fn().mockResolvedValue(null),
       completeTask: vi.fn(),
+      scheduleTaskRetry: vi.fn(),
       failTaskTerminal: vi.fn(),
     };
     const runner = new WorkerRunner({
@@ -83,7 +85,7 @@ describe('WorkerRunner', () => {
     const didWork = await runner.runOnce();
     expect(didWork).toBe(false);
     expect(repo.completeTask).not.toHaveBeenCalled();
-    expect(runner.getStats()).toEqual({ processed: 0, succeeded: 0, failed: 0 });
+    expect(runner.getStats()).toEqual({ processed: 0, succeeded: 0, retried: 0, failed: 0 });
   });
 
   it('claims and completes a task on handler success', async () => {
@@ -93,6 +95,7 @@ describe('WorkerRunner', () => {
       completeTask: vi
         .fn()
         .mockResolvedValue({ unblockedTaskKeys: ['process'], workflowCompleted: false }),
+      scheduleTaskRetry: vi.fn(),
       failTaskTerminal: vi.fn(),
     };
     const runner = new WorkerRunner({
@@ -113,19 +116,73 @@ describe('WorkerRunner', () => {
         outputJson: expect.objectContaining({ validated: true, documentId: 'doc-101' }),
       }),
     );
-    expect(runner.getStats()).toEqual({ processed: 1, succeeded: 1, failed: 0 });
+    expect(runner.getStats()).toEqual({ processed: 1, succeeded: 1, retried: 0, failed: 0 });
   });
 
-  it('records terminal failure when handler throws an unexpected error', async () => {
-    const claimed = makeClaimedTask({ taskType: 'custom-boom' });
-    const registry = new TaskRegistry().register('custom-boom', async () => {
-      throw new Error('Unexpected downstream crash');
+  it('schedules a retry when a transient error occurs within maxAttempts', async () => {
+    const claimed = makeClaimedTask({ taskType: 'flaky-op', attemptNumber: 1, maxAttempts: 3 });
+    const registry = new TaskRegistry().register('flaky-op', async () => {
+      throw new TransientTaskError('DOWNSTREAM_503', 'Service temporarily unavailable');
     });
     const repo: TaskRepository = {
       claimNextTask: vi.fn().mockResolvedValue(claimed),
       completeTask: vi.fn(),
+      scheduleTaskRetry: vi.fn().mockResolvedValue({ retryAt: new Date() }),
+      failTaskTerminal: vi.fn(),
+    };
+    const runner = new WorkerRunner({
+      workerId: 'worker-test',
+      pollIntervalMs: 50,
+      leaseDurationMs: 5000,
+      taskRepository: repo,
+      taskRegistry: registry,
+      retryPolicy: new RetryPolicyService(
+        { initialDelayMs: 500, maxDelayMs: 5000, backoffMultiplier: 2 },
+        () => 1,
+      ),
+    });
+
+    const didWork = await runner.runOnce();
+    expect(didWork).toBe(true);
+    expect(repo.scheduleTaskRetry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskRunId: 'task-1',
+        attemptId: 'attempt-1',
+        workerId: 'worker-test',
+        errorCode: 'DOWNSTREAM_503',
+        delayMs: 500,
+      }),
+    );
+    expect(repo.failTaskTerminal).not.toHaveBeenCalled();
+    expect(runner.getStats()).toEqual({ processed: 1, succeeded: 0, retried: 1, failed: 0 });
+  });
+
+  it('records terminal failure when maxAttempts are exhausted or error is permanent', async () => {
+    const exhaustedClaim = makeClaimedTask({
+      taskType: 'flaky-op',
+      attemptNumber: 3,
+      maxAttempts: 3,
+    });
+    const registry = new TaskRegistry()
+      .register('flaky-op', async () => {
+        throw new TransientTaskError('DOWNSTREAM_503', 'Still down');
+      })
+      .register('perm-op', async () => {
+        throw new PermanentTaskError('BAD_INPUT', 'Never retry this');
+      });
+
+    const repo: TaskRepository = {
+      claimNextTask: vi
+        .fn()
+        .mockResolvedValueOnce(exhaustedClaim)
+        .mockResolvedValueOnce(
+          makeClaimedTask({ taskType: 'perm-op', attemptNumber: 1, maxAttempts: 5 }),
+        ),
+      completeTask: vi.fn(),
+      scheduleTaskRetry: vi.fn(),
       failTaskTerminal: vi.fn().mockResolvedValue({ workflowFailed: true }),
     };
+
     const runner = new WorkerRunner({
       workerId: 'worker-test',
       pollIntervalMs: 50,
@@ -134,15 +191,24 @@ describe('WorkerRunner', () => {
       taskRegistry: registry,
     });
 
-    const didWork = await runner.runOnce();
-    expect(didWork).toBe(true);
-    expect(repo.failTaskTerminal).toHaveBeenCalledWith({
-      taskRunId: 'task-1',
-      attemptId: 'attempt-1',
-      workerId: 'worker-test',
-      errorCode: 'UNHANDLED_TASK_ERROR',
-      errorMessage: 'Unexpected downstream crash',
-    });
-    expect(runner.getStats()).toEqual({ processed: 1, succeeded: 0, failed: 1 });
+    await runner.runOnce();
+    expect(repo.failTaskTerminal).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        errorCode: 'DOWNSTREAM_503',
+        reason: 'MAX_ATTEMPTS_EXHAUSTED',
+      }),
+    );
+
+    await runner.runOnce();
+    expect(repo.failTaskTerminal).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        errorCode: 'BAD_INPUT',
+        reason: 'NON_RETRYABLE_ERROR',
+      }),
+    );
+    expect(repo.scheduleTaskRetry).not.toHaveBeenCalled();
+    expect(runner.getStats()).toEqual({ processed: 2, succeeded: 0, retried: 0, failed: 2 });
   });
 });
