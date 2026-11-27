@@ -18,12 +18,10 @@ export class WorkflowDefinitionController {
   list = async (req: Request, res: Response): Promise<void> => {
     const query = listDefinitionsQuerySchema.parse(req.query);
     const result = await this.service.listDefinitions(query);
-    res
-      .status(200)
-      .json({
-        data: result.items,
-        meta: { total: result.total, limit: result.limit, offset: result.offset },
-      });
+    res.status(200).json({
+      data: result.items,
+      meta: { total: result.total, limit: result.limit, offset: result.offset },
+    });
   };
 
   getById = async (req: Request, res: Response): Promise<void> => {

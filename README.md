@@ -8,7 +8,8 @@ Applications submit multi-step DAG workflows, and separate background worker pro
 
 - **M1 — Foundation:** Project setup, strict TypeScript, Express API shell, structured JSON logging, centralized error middleware, Zod workflow schema validation (including cycle detection), explicit state-transition specification, Prisma schema, initial PostgreSQL migration, and Docker Compose setup.
 - **M2 — Workflow Model & Core APIs:** Versioned workflow definitions, transactional workflow run creation (`WorkflowRun`, `TaskRun`, `TaskDependency`, `WorkflowEvent`), idempotency key handling, task/event inspection endpoints, `/ready` database check, and PostgreSQL integration tests.
-- **M3–M7:** Worker execution, retry policy, multi-worker concurrency + expired lease recovery, operator controls, load testing, and docs.
+- **M3 — Single Worker:** Explicit allowlisted `TaskRegistry`, document-review task handlers, separate worker CLI process (`npm run worker`), transactional claiming (`FOR UPDATE SKIP LOCKED`), attempt tracking, DAG dependency unblocking, and end-to-end PostgreSQL tests.
+- **M4–M7:** Retry policy + backoff/jitter, multi-worker concurrency + expired lease recovery, operator controls, load testing, and docs.
 
 ## Tech Stack
 
@@ -56,9 +57,13 @@ Applications submit multi-step DAG workflows, and separate background worker pro
    npm run prisma:migrate -- --name init
    ```
 
-5. **Start the API server**
+5. **Start the API server and Worker (two separate terminals)**
    ```bash
+   # Terminal 1: API Server
    npm run dev
+
+   # Terminal 2: Background Worker
+   npm run worker
    ```
 
 6. **Run checks & tests**

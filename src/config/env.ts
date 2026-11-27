@@ -1,3 +1,4 @@
+import os from 'node:os';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
@@ -17,7 +18,14 @@ const envSchema = z.object({
     ),
 });
 
+const workerEnvSchema = z.object({
+  WORKER_ID: z.string().trim().min(1).max(128).default(`worker-${os.hostname()}-${process.pid}`),
+  WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(50).max(60000).default(1000),
+  WORKER_LEASE_DURATION_MS: z.coerce.number().int().min(1000).max(3600000).default(30000),
+});
+
 export type EnvConfig = z.infer<typeof envSchema>;
+export type WorkerEnvConfig = EnvConfig & z.infer<typeof workerEnvSchema>;
 
 /**
  * Validates raw environment variables against the runtime schema.
@@ -32,6 +40,21 @@ export function parseEnv(rawEnv: NodeJS.ProcessEnv): EnvConfig {
     throw new Error(`Invalid environment configuration: ${formatted}`);
   }
   return result.data;
+}
+
+/**
+ * Validates API + Worker environment variables for the background worker process.
+ */
+export function parseWorkerEnv(rawEnv: NodeJS.ProcessEnv): WorkerEnvConfig {
+  const base = parseEnv(rawEnv);
+  const workerResult = workerEnvSchema.safeParse(rawEnv);
+  if (!workerResult.success) {
+    const formatted = workerResult.error.issues
+      .map((issue) => `${issue.path.join('.') || 'workerEnv'}: ${issue.message}`)
+      .join('; ');
+    throw new Error(`Invalid worker environment configuration: ${formatted}`);
+  }
+  return { ...base, ...workerResult.data };
 }
 
 export const env: EnvConfig = parseEnv(process.env);
