@@ -17,6 +17,15 @@ describe('Foundation API: health, request IDs, and error middleware', () => {
     });
   });
 
+  it('responds with CORS headers for browser dashboard preflight requests', async () => {
+    const app = createApp();
+    const res = await request(app).options('/api/workflows').set('Origin', 'http://localhost:5173');
+
+    expect(res.status).toBe(204);
+    expect(res.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+    expect(res.headers['access-control-allow-headers']).toContain('Idempotency-Key');
+  });
+
   it('unknown routes return structured 404 JSON error', async () => {
     const app = createApp();
     const res = await request(app).get('/does-not-exist');

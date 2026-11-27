@@ -52,6 +52,26 @@ function requestContextMiddleware(req: Request, res: Response, next: NextFunctio
 }
 
 /**
+ * Enables CORS for decoupled local/browser dashboard clients without external dependencies.
+ */
+function corsMiddleware(req: Request, res: Response, next: NextFunction): void {
+  const origin = req.header('origin');
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key, X-Request-Id');
+  }
+
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+
+  next();
+}
+
+/**
  * Creates the Express application without binding a network port,
  * allowing integration tests and unit API tests to inject dependencies cleanly.
  */
@@ -71,6 +91,7 @@ export function createApp(deps: AppDependencies = {}): Express {
   const app = express();
 
   app.disable('x-powered-by');
+  app.use(corsMiddleware);
   app.use(requestContextMiddleware);
   app.use(express.json({ limit: '256kb' }));
 

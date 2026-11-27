@@ -136,6 +136,9 @@ src/
 ├── validation/                     # Zod schemas & 3-color DFS DAG cycle detection
 ├── observability/                  # Correlated JSON logger & WorkerMetrics
 └── docs/openapi.ts                 # OpenAPI 3.0 specification
+
+dashboard/                          # Optional decoupled React + Vite Workflow Inspector UI
+└── src/                            # Live run list, DAG task/attempt inspector, Pause/Resume/Cancel/Retry
 ```
 
 ---
@@ -165,6 +168,10 @@ src/
 
    # Terminal 2: Background Worker
    npm run worker
+
+   # Optional Terminal 3: Workflow Inspector Dashboard (http://localhost:5173)
+   npm run dashboard:install
+   npm run dashboard:dev
    ```
 
 ### Option B: Full Stack via Docker Compose

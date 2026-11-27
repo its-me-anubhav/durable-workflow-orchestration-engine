@@ -61,3 +61,9 @@ jobs:
 
       - name: Run PostgreSQL integration tests
         run: npm run test:integration
+
+      - name: Install and build Workflow Inspector Dashboard
+        run: |
+          npm --prefix dashboard ci
+          npm --prefix dashboard run typecheck
+          npm --prefix dashboard run build
