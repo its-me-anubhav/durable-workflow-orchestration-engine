@@ -22,6 +22,8 @@ const workerEnvSchema = z.object({
   WORKER_ID: z.string().trim().min(1).max(128).default(`worker-${os.hostname()}-${process.pid}`),
   WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(50).max(60000).default(1000),
   WORKER_LEASE_DURATION_MS: z.coerce.number().int().min(1000).max(3600000).default(30000),
+  WORKER_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(100).max(300000).optional(),
+  WORKER_RECOVERY_INTERVAL_MS: z.coerce.number().int().min(100).max(300000).default(5000),
   RETRY_INITIAL_DELAY_MS: z.coerce.number().int().min(0).max(300000).default(1000),
   RETRY_MAX_DELAY_MS: z.coerce.number().int().min(0).max(3600000).default(30000),
   RETRY_BACKOFF_MULTIPLIER: z.coerce.number().min(1).max(10).default(2),

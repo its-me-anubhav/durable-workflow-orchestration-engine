@@ -19,3 +19,43 @@ export function maybeThrowSimulatedTransientFailure(ctx: TaskExecutionContext): 
     );
   }
 }
+
+/**
+ * Allows callers to simulate slow task execution (e.g. `{ simulateDelayMs: { process: 5000 } }`)
+ * to test lease heartbeats, parallel worker execution, and crash recovery.
+ */
+export function maybeSimulateTaskDelay(ctx: TaskExecutionContext): Promise<void> {
+  const map = ctx.inputJson.simulateDelayMs;
+  if (!map || typeof map !== 'object' || Array.isArray(map)) {
+    return Promise.resolve();
+  }
+
+  const delayMs = (map as Record<string, unknown>)[ctx.taskKey];
+  if (typeof delayMs !== 'number' || delayMs <= 0) {
+    return Promise.resolve();
+  }
+
+  return new Promise((resolve) => {
+    if (ctx.signal?.aborted) {
+      resolve();
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, delayMs);
+
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      cleanup();
+      resolve();
+    };
+
+    const cleanup = (): void => {
+      ctx.signal?.removeEventListener('abort', onAbort);
+    };
+
+    ctx.signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}

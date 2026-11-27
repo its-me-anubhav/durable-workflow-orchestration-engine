@@ -18,6 +18,8 @@ const runner = new WorkerRunner({
   workerId: workerConfig.WORKER_ID,
   pollIntervalMs: workerConfig.WORKER_POLL_INTERVAL_MS,
   leaseDurationMs: workerConfig.WORKER_LEASE_DURATION_MS,
+  heartbeatIntervalMs: workerConfig.WORKER_HEARTBEAT_INTERVAL_MS,
+  recoveryIntervalMs: workerConfig.WORKER_RECOVERY_INTERVAL_MS,
   taskRepository: prismaTaskRepository,
   taskRegistry: createDefaultTaskRegistry(),
   retryPolicy,

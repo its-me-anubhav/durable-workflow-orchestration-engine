@@ -13,6 +13,7 @@ export interface TaskExecutionContext {
   attemptNumber: number;
   inputJson: Record<string, unknown>;
   dependencyOutputs: Record<string, Record<string, unknown> | null>;
+  signal?: AbortSignal;
 }
 
 export type TaskHandler = (ctx: TaskExecutionContext) => Promise<Record<string, unknown>>;

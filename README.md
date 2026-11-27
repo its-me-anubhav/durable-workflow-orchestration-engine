@@ -10,7 +10,8 @@ Applications submit multi-step DAG workflows, and separate background worker pro
 - **M2 — Workflow Model & Core APIs:** Versioned workflow definitions, transactional workflow run creation (`WorkflowRun`, `TaskRun`, `TaskDependency`, `WorkflowEvent`), idempotency key handling, task/event inspection endpoints, `/ready` database check, and PostgreSQL integration tests.
 - **M3 — Single Worker:** Explicit allowlisted `TaskRegistry`, document-review task handlers, separate worker CLI process (`npm run worker`), transactional claiming (`FOR UPDATE SKIP LOCKED`), attempt tracking, DAG dependency unblocking, and end-to-end PostgreSQL tests.
 - **M4 — Retry Policy:** Transient vs. permanent error classification, bounded retries (`maxAttempts`), exponential backoff with equal jitter, scheduled `retryAt` execution, attempt history via API, and deterministic + PostgreSQL retry tests.
-- **M5–M7:** Multi-worker concurrency + expired lease recovery, operator controls, load testing, and docs.
+- **M5 — Concurrency & Recovery:** Parallel multi-worker claiming via `FOR UPDATE OF tr SKIP LOCKED`, periodic lease-renewal heartbeats, expired-lease crash recovery (`TaskScheduler`), stale-worker `LEASE_LOST` protection, `WorkerMetrics`, and PostgreSQL concurrency/crash-recovery tests.
+- **M6–M7:** Operator controls (`pause`, `resume`, `cancel`, `retry`), load testing, and docs.
 
 ## Tech Stack
 

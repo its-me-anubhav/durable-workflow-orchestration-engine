@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ConflictError } from '../../src/errors/app-error';
 import { PermanentTaskError, TransientTaskError } from '../../src/errors/task-error';
-import { ClaimedTask, TaskRepository } from '../../src/repositories/task.repository';
+import {
+  ClaimedTask,
+  RecoverExpiredLeasesResult,
+  TaskRepository,
+} from '../../src/repositories/task.repository';
 import { RetryPolicyService } from '../../src/services/retry-policy.service';
 import { createDefaultTaskRegistry, TaskRegistry } from '../../src/workers/task-registry';
 import { WorkerRunner } from '../../src/workers/worker-runner';
@@ -16,6 +21,25 @@ function makeClaimedTask(overrides: Partial<ClaimedTask> = {}): ClaimedTask {
     maxAttempts: 3,
     inputJson: { documentId: 'doc-101', submittedBy: 'anubhav' },
     dependencyOutputs: {},
+    ...overrides,
+  };
+}
+
+const emptyRecoveryResult: RecoverExpiredLeasesResult = {
+  recoveredToReadyCount: 0,
+  failedMaxAttemptsCount: 0,
+  cancelledCount: 0,
+  recoveredTaskIds: [],
+};
+
+function makeMockTaskRepo(overrides: Partial<TaskRepository> = {}): TaskRepository {
+  return {
+    claimNextTask: vi.fn().mockResolvedValue(null),
+    completeTask: vi.fn().mockResolvedValue({ unblockedTaskKeys: [], workflowCompleted: false }),
+    scheduleTaskRetry: vi.fn().mockResolvedValue({ retryAt: new Date() }),
+    failTaskTerminal: vi.fn().mockResolvedValue({ workflowFailed: true }),
+    renewTaskLease: vi.fn().mockResolvedValue(true),
+    recoverExpiredLeases: vi.fn().mockResolvedValue(emptyRecoveryResult),
     ...overrides,
   };
 }
@@ -67,37 +91,32 @@ describe('TaskRegistry and default handlers', () => {
 });
 
 describe('WorkerRunner', () => {
-  it('returns false when queue is empty', async () => {
-    const repo: TaskRepository = {
-      claimNextTask: vi.fn().mockResolvedValue(null),
-      completeTask: vi.fn(),
-      scheduleTaskRetry: vi.fn(),
-      failTaskTerminal: vi.fn(),
-    };
+  it('returns false when queue is empty after checking expired leases', async () => {
+    const repo = makeMockTaskRepo();
     const runner = new WorkerRunner({
       workerId: 'worker-test',
       pollIntervalMs: 50,
       leaseDurationMs: 5000,
+      recoveryIntervalMs: 0,
       taskRepository: repo,
       taskRegistry: createDefaultTaskRegistry(),
     });
 
     const didWork = await runner.runOnce();
     expect(didWork).toBe(false);
+    expect(repo.recoverExpiredLeases).toHaveBeenCalledTimes(1);
     expect(repo.completeTask).not.toHaveBeenCalled();
     expect(runner.getStats()).toEqual({ processed: 0, succeeded: 0, retried: 0, failed: 0 });
   });
 
   it('claims and completes a task on handler success', async () => {
     const claimed = makeClaimedTask();
-    const repo: TaskRepository = {
+    const repo = makeMockTaskRepo({
       claimNextTask: vi.fn().mockResolvedValue(claimed),
       completeTask: vi
         .fn()
         .mockResolvedValue({ unblockedTaskKeys: ['process'], workflowCompleted: false }),
-      scheduleTaskRetry: vi.fn(),
-      failTaskTerminal: vi.fn(),
-    };
+    });
     const runner = new WorkerRunner({
       workerId: 'worker-test',
       pollIntervalMs: 50,
@@ -124,12 +143,9 @@ describe('WorkerRunner', () => {
     const registry = new TaskRegistry().register('flaky-op', async () => {
       throw new TransientTaskError('DOWNSTREAM_503', 'Service temporarily unavailable');
     });
-    const repo: TaskRepository = {
+    const repo = makeMockTaskRepo({
       claimNextTask: vi.fn().mockResolvedValue(claimed),
-      completeTask: vi.fn(),
-      scheduleTaskRetry: vi.fn().mockResolvedValue({ retryAt: new Date() }),
-      failTaskTerminal: vi.fn(),
-    };
+    });
     const runner = new WorkerRunner({
       workerId: 'worker-test',
       pollIntervalMs: 50,
@@ -171,17 +187,14 @@ describe('WorkerRunner', () => {
         throw new PermanentTaskError('BAD_INPUT', 'Never retry this');
       });
 
-    const repo: TaskRepository = {
+    const repo = makeMockTaskRepo({
       claimNextTask: vi
         .fn()
         .mockResolvedValueOnce(exhaustedClaim)
         .mockResolvedValueOnce(
           makeClaimedTask({ taskType: 'perm-op', attemptNumber: 1, maxAttempts: 5 }),
         ),
-      completeTask: vi.fn(),
-      scheduleTaskRetry: vi.fn(),
-      failTaskTerminal: vi.fn().mockResolvedValue({ workflowFailed: true }),
-    };
+    });
 
     const runner = new WorkerRunner({
       workerId: 'worker-test',
@@ -210,5 +223,33 @@ describe('WorkerRunner', () => {
     );
     expect(repo.scheduleTaskRetry).not.toHaveBeenCalled();
     expect(runner.getStats()).toEqual({ processed: 2, succeeded: 0, retried: 0, failed: 2 });
+  });
+
+  it('renews lease via heartbeat and safely ignores LEASE_LOST conflicts', async () => {
+    const claimed = makeClaimedTask({ taskType: 'slow-op' });
+    const registry = new TaskRegistry().register('slow-op', async () => {
+      await new Promise((r) => setTimeout(r, 90));
+      return { done: true };
+    });
+
+    const repo = makeMockTaskRepo({
+      claimNextTask: vi.fn().mockResolvedValue(claimed),
+      completeTask: vi.fn().mockRejectedValue(new ConflictError('Stale lease', 'LEASE_LOST')),
+    });
+
+    const runner = new WorkerRunner({
+      workerId: 'worker-stale',
+      pollIntervalMs: 50,
+      leaseDurationMs: 200,
+      heartbeatIntervalMs: 25,
+      taskRepository: repo,
+      taskRegistry: registry,
+    });
+
+    await expect(runner.runOnce()).resolves.toBe(true);
+    expect(repo.renewTaskLease).toHaveBeenCalled();
+    expect(repo.failTaskTerminal).not.toHaveBeenCalled();
+    expect(runner.getMetrics().leaseLostConflicts).toBe(1);
+    expect(runner.getMetrics().leasesRenewed).toBeGreaterThanOrEqual(1);
   });
 });

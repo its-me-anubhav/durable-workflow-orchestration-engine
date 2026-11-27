@@ -61,16 +61,67 @@ export interface FailTaskTerminalResult {
   workflowFailed: boolean;
 }
 
+export interface RenewTaskLeaseParams {
+  taskRunId: string;
+  workerId: string;
+  leaseDurationMs: number;
+}
+
+export interface RecoverExpiredLeasesParams {
+  batchSize?: number;
+  recoveredByWorkerId?: string;
+}
+
+export interface RecoverExpiredLeasesResult {
+  recoveredToReadyCount: number;
+  failedMaxAttemptsCount: number;
+  cancelledCount: number;
+  recoveredTaskIds: string[];
+}
+
 export interface TaskRepository {
   claimNextTask(params: ClaimNextTaskParams): Promise<ClaimedTask | null>;
   completeTask(params: CompleteTaskParams): Promise<CompleteTaskResult>;
   scheduleTaskRetry(params: ScheduleTaskRetryParams): Promise<ScheduleTaskRetryResult>;
   failTaskTerminal(params: FailTaskTerminalParams): Promise<FailTaskTerminalResult>;
+  renewTaskLease(params: RenewTaskLeaseParams): Promise<boolean>;
+  recoverExpiredLeases(params?: RecoverExpiredLeasesParams): Promise<RecoverExpiredLeasesResult>;
 }
 
 /**
- * Prisma-backed task repository using PostgreSQL row locking (FOR UPDATE SKIP LOCKED)
- * and atomic transactions so task transitions and audit events never drift apart.
+ * Locks and verifies that the caller still holds an active RUNNING lease for taskRunId.
+ * Prevents stale workers from overwriting tasks reclaimed after lease expiry.
+ */
+async function lockOwnedRunningTask(
+  tx: Prisma.TransactionClient,
+  taskRunId: string,
+  workerId: string,
+) {
+  await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT id FROM "TaskRun" WHERE id = ${taskRunId}::uuid FOR UPDATE
+  `;
+
+  const task = await tx.taskRun.findUnique({
+    where: { id: taskRunId },
+    include: { workflowRun: true },
+  });
+
+  if (!task) {
+    throw new ConflictError(`TaskRun "${taskRunId}" not found`, 'TASK_NOT_FOUND');
+  }
+  if (task.status !== 'RUNNING' || task.workerId !== workerId) {
+    throw new ConflictError(
+      `TaskRun "${taskRunId}" is no longer owned by worker "${workerId}"`,
+      'LEASE_LOST',
+    );
+  }
+
+  return task;
+}
+
+/**
+ * Prisma-backed task repository using PostgreSQL row locking (FOR UPDATE SKIP LOCKED),
+ * lease renewals, expired-lease recovery, and atomic state/event transactions.
  */
 export const prismaTaskRepository: TaskRepository = {
   async claimNextTask({ workerId, leaseDurationMs }) {
@@ -196,21 +247,7 @@ export const prismaTaskRepository: TaskRepository = {
 
   async completeTask({ taskRunId, attemptId, workerId, outputJson }) {
     return prisma.$transaction(async (tx) => {
-      const task = await tx.taskRun.findUnique({
-        where: { id: taskRunId },
-        include: { workflowRun: true },
-      });
-
-      if (!task) {
-        throw new ConflictError(`TaskRun "${taskRunId}" not found`, 'TASK_NOT_FOUND');
-      }
-      if (task.status !== 'RUNNING' || task.workerId !== workerId) {
-        throw new ConflictError(
-          `TaskRun "${taskRunId}" is no longer owned by worker "${workerId}"`,
-          'LEASE_LOST',
-        );
-      }
-
+      const task = await lockOwnedRunningTask(tx, taskRunId, workerId);
       assertTaskTransition(task.status as TaskStatus, 'COMPLETED');
 
       const now = new Date();
@@ -343,20 +380,7 @@ export const prismaTaskRepository: TaskRepository = {
     retryAt,
   }) {
     return prisma.$transaction(async (tx) => {
-      const task = await tx.taskRun.findUnique({
-        where: { id: taskRunId },
-      });
-
-      if (!task) {
-        throw new ConflictError(`TaskRun "${taskRunId}" not found`, 'TASK_NOT_FOUND');
-      }
-      if (task.status !== 'RUNNING' || task.workerId !== workerId) {
-        throw new ConflictError(
-          `TaskRun "${taskRunId}" is no longer owned by worker "${workerId}"`,
-          'LEASE_LOST',
-        );
-      }
-
+      const task = await lockOwnedRunningTask(tx, taskRunId, workerId);
       assertTaskTransition(task.status as TaskStatus, 'READY');
 
       const now = new Date();
@@ -404,21 +428,7 @@ export const prismaTaskRepository: TaskRepository = {
 
   async failTaskTerminal({ taskRunId, attemptId, workerId, errorCode, errorMessage, reason }) {
     return prisma.$transaction(async (tx) => {
-      const task = await tx.taskRun.findUnique({
-        where: { id: taskRunId },
-        include: { workflowRun: true },
-      });
-
-      if (!task) {
-        throw new ConflictError(`TaskRun "${taskRunId}" not found`, 'TASK_NOT_FOUND');
-      }
-      if (task.status !== 'RUNNING' || task.workerId !== workerId) {
-        throw new ConflictError(
-          `TaskRun "${taskRunId}" is no longer owned by worker "${workerId}"`,
-          'LEASE_LOST',
-        );
-      }
-
+      const task = await lockOwnedRunningTask(tx, taskRunId, workerId);
       assertTaskTransition(task.status as TaskStatus, 'FAILED');
 
       const now = new Date();
@@ -487,6 +497,206 @@ export const prismaTaskRepository: TaskRepository = {
       }
 
       return { workflowFailed };
+    });
+  },
+
+  async renewTaskLease({ taskRunId, workerId, leaseDurationMs }) {
+    const updated = await prisma.$executeRaw`
+      UPDATE "TaskRun"
+      SET "leaseUntil" = NOW() + (${leaseDurationMs} * INTERVAL '1 millisecond'),
+          "updatedAt" = NOW()
+      WHERE id = ${taskRunId}::uuid
+        AND status = 'RUNNING'::"TaskStatus"
+        AND "workerId" = ${workerId}
+        AND "leaseUntil" > NOW()
+    `;
+
+    return Number(updated) === 1;
+  },
+
+  async recoverExpiredLeases(params = {}) {
+    const batchSize = params.batchSize ?? 25;
+    const recoveredByWorkerId = params.recoveredByWorkerId ?? 'lease-recovery';
+
+    return prisma.$transaction(async (tx) => {
+      const expiredRows = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT tr.id
+        FROM "TaskRun" tr
+        WHERE tr.status = 'RUNNING'::"TaskStatus"
+          AND tr."leaseUntil" IS NOT NULL
+          AND tr."leaseUntil" <= NOW()
+        ORDER BY tr."leaseUntil" ASC
+        FOR UPDATE OF tr SKIP LOCKED
+        LIMIT ${batchSize}
+      `;
+
+      const result: RecoverExpiredLeasesResult = {
+        recoveredToReadyCount: 0,
+        failedMaxAttemptsCount: 0,
+        cancelledCount: 0,
+        recoveredTaskIds: [],
+      };
+
+      if (expiredRows.length === 0) {
+        return result;
+      }
+
+      const now = new Date();
+      for (const { id: taskId } of expiredRows) {
+        const task = await tx.taskRun.findUnique({
+          where: { id: taskId },
+          include: { workflowRun: true },
+        });
+        if (!task || task.status !== 'RUNNING') continue;
+
+        const previousWorkerId = task.workerId;
+        const expireMsg = `Worker "${previousWorkerId ?? 'unknown'}" lease expired before completion`;
+
+        await tx.taskAttempt.updateMany({
+          where: {
+            taskRunId: task.id,
+            attemptNumber: task.attemptCount,
+            status: 'RUNNING',
+          },
+          data: {
+            status: 'TIMED_OUT',
+            finishedAt: now,
+            errorCode: 'WORKER_LEASE_EXPIRED',
+            errorMessage: expireMsg,
+          },
+        });
+
+        if (task.workflowRun.status === 'CANCELLED') {
+          assertTaskTransition(task.status as TaskStatus, 'CANCELLED');
+          await tx.taskRun.update({
+            where: { id: task.id },
+            data: {
+              status: 'CANCELLED',
+              leaseUntil: null,
+              workerId: null,
+              finishedAt: now,
+            },
+          });
+          await tx.workflowEvent.create({
+            data: {
+              workflowRunId: task.workflowRunId,
+              taskRunId: task.id,
+              eventType: 'TASK_CANCELLED',
+              payloadJson: {
+                taskKey: task.taskKey,
+                reason: 'LEASE_EXPIRED_AFTER_WORKFLOW_CANCELLED',
+                previousWorkerId,
+              } as Prisma.InputJsonValue,
+            },
+          });
+          result.cancelledCount += 1;
+          result.recoveredTaskIds.push(task.id);
+          continue;
+        }
+
+        if (task.attemptCount < task.maxAttempts) {
+          assertTaskTransition(task.status as TaskStatus, 'READY');
+          await tx.taskRun.update({
+            where: { id: task.id },
+            data: {
+              status: 'READY',
+              retryAt: now,
+              leaseUntil: null,
+              workerId: null,
+            },
+          });
+          await tx.workflowEvent.create({
+            data: {
+              workflowRunId: task.workflowRunId,
+              taskRunId: task.id,
+              eventType: 'TASK_LEASE_EXPIRED',
+              payloadJson: {
+                taskKey: task.taskKey,
+                attemptNumber: task.attemptCount,
+                maxAttempts: task.maxAttempts,
+                previousWorkerId,
+                recoveredByWorkerId,
+                recoveredToStatus: 'READY',
+              } as Prisma.InputJsonValue,
+            },
+          });
+          result.recoveredToReadyCount += 1;
+          result.recoveredTaskIds.push(task.id);
+          continue;
+        }
+
+        // Exhausted maxAttempts across worker crashes -> mark task and workflow FAILED.
+        assertTaskTransition(task.status as TaskStatus, 'FAILED');
+        await tx.taskRun.update({
+          where: { id: task.id },
+          data: {
+            status: 'FAILED',
+            retryAt: null,
+            leaseUntil: null,
+            workerId: null,
+            finishedAt: now,
+          },
+        });
+        await tx.workflowEvent.create({
+          data: {
+            workflowRunId: task.workflowRunId,
+            taskRunId: task.id,
+            eventType: 'TASK_LEASE_EXPIRED',
+            payloadJson: {
+              taskKey: task.taskKey,
+              attemptNumber: task.attemptCount,
+              maxAttempts: task.maxAttempts,
+              previousWorkerId,
+              recoveredByWorkerId,
+              recoveredToStatus: 'FAILED',
+            } as Prisma.InputJsonValue,
+          },
+        });
+        await tx.workflowEvent.create({
+          data: {
+            workflowRunId: task.workflowRunId,
+            taskRunId: task.id,
+            eventType: 'TASK_FAILED',
+            payloadJson: {
+              taskKey: task.taskKey,
+              attemptNumber: task.attemptCount,
+              maxAttempts: task.maxAttempts,
+              reason: 'MAX_ATTEMPTS_EXHAUSTED',
+              errorCode: 'WORKER_LEASE_EXPIRED',
+              errorMessage: expireMsg,
+            } as Prisma.InputJsonValue,
+          },
+        });
+
+        if (task.workflowRun.status === 'RUNNING') {
+          assertWorkflowTransition(task.workflowRun.status as WorkflowStatus, 'FAILED');
+          await tx.workflowRun.update({
+            where: { id: task.workflowRunId },
+            data: {
+              status: 'FAILED',
+              finishedAt: now,
+            },
+          });
+          await tx.workflowEvent.create({
+            data: {
+              workflowRunId: task.workflowRunId,
+              taskRunId: task.id,
+              eventType: 'WORKFLOW_FAILED',
+              payloadJson: {
+                failedTaskKey: task.taskKey,
+                reason: 'MAX_ATTEMPTS_EXHAUSTED',
+                errorCode: 'WORKER_LEASE_EXPIRED',
+                errorMessage: expireMsg,
+              } as Prisma.InputJsonValue,
+            },
+          });
+        }
+
+        result.failedMaxAttemptsCount += 1;
+        result.recoveredTaskIds.push(task.id);
+      }
+
+      return result;
     });
   },
 };
