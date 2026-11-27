@@ -112,4 +112,27 @@ export const createWorkflowDefinitionSchema = z
     }
   });
 
+export const uuidParamSchema = z.object({
+  id: z.string().uuid('Invalid UUID identifier'),
+});
+
+export const paginationQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+export const listDefinitionsQuerySchema = paginationQuerySchema.extend({
+  name: z.string().trim().min(1).max(100).optional(),
+});
+
+export const startWorkflowSchema = z.object({
+  definitionId: z.string().uuid('definitionId must be a valid UUID'),
+  input: z.record(z.unknown()).default({}),
+  idempotencyKey: z.string().trim().min(1).max(128).optional(),
+});
+
+export type TaskDefinitionInput = z.infer<typeof taskDefinitionSchema>;
 export type CreateWorkflowDefinitionInput = z.infer<typeof createWorkflowDefinitionSchema>;
+export type StartWorkflowInput = z.infer<typeof startWorkflowSchema>;
+export type PaginationQuery = z.infer<typeof paginationQuerySchema>;
+export type ListDefinitionsQuery = z.infer<typeof listDefinitionsQuerySchema>;

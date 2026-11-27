@@ -1,8 +1,25 @@
 import crypto from 'node:crypto';
 import express, { Express, NextFunction, Request, Response } from 'express';
+import { WorkflowDefinitionController } from './controllers/workflow-definition.controller';
+import { WorkflowController } from './controllers/workflow.controller';
 import { errorMiddleware, NotFoundError } from './errors/app-error';
 import { logger } from './observability/logger';
-import { healthRouter } from './routes/health.routes';
+import {
+  prismaWorkflowDefinitionRepository,
+  WorkflowDefinitionRepository,
+} from './repositories/workflow-definition.repository';
+import { prismaWorkflowRepository, WorkflowRepository } from './repositories/workflow.repository';
+import { createHealthRouter, DatabaseReadinessCheck } from './routes/health.routes';
+import { createWorkflowDefinitionRouter } from './routes/workflow-definition.routes';
+import { createWorkflowRouter } from './routes/workflow.routes';
+import { WorkflowDefinitionService } from './services/workflow-definition.service';
+import { WorkflowService } from './services/workflow.service';
+
+export interface AppDependencies {
+  definitionRepository?: WorkflowDefinitionRepository;
+  workflowRepository?: WorkflowRepository;
+  checkDatabaseReadiness?: DatabaseReadinessCheck;
+}
 
 /**
  * Attaches a correlation requestId to every incoming request and response header
@@ -30,16 +47,27 @@ function requestContextMiddleware(req: Request, res: Response, next: NextFunctio
 
 /**
  * Creates the Express application without binding a network port,
- * allowing integration tests to invoke routes cleanly via Supertest.
+ * allowing integration tests and unit API tests to inject dependencies cleanly.
  */
-export function createApp(): Express {
+export function createApp(deps: AppDependencies = {}): Express {
+  const definitionRepo = deps.definitionRepository ?? prismaWorkflowDefinitionRepository;
+  const workflowRepo = deps.workflowRepository ?? prismaWorkflowRepository;
+
+  const definitionService = new WorkflowDefinitionService(definitionRepo);
+  const workflowService = new WorkflowService(definitionRepo, workflowRepo);
+
+  const definitionController = new WorkflowDefinitionController(definitionService);
+  const workflowController = new WorkflowController(workflowService);
+
   const app = express();
 
   app.disable('x-powered-by');
   app.use(requestContextMiddleware);
   app.use(express.json({ limit: '256kb' }));
 
-  app.use(healthRouter);
+  app.use(createHealthRouter(deps.checkDatabaseReadiness));
+  app.use('/api/workflow-definitions', createWorkflowDefinitionRouter(definitionController));
+  app.use('/api/workflows', createWorkflowRouter(workflowController));
 
   app.use((req: Request, _res: Response, next: NextFunction) => {
     next(new NotFoundError(`Route ${req.method} ${req.originalUrl} not found`, 'ROUTE_NOT_FOUND'));

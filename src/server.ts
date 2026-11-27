@@ -1,6 +1,7 @@
 import { createApp } from './app';
 import { env } from './config/env';
 import { logger } from './observability/logger';
+import { prisma } from './repositories/prisma';
 
 const app = createApp();
 
@@ -13,13 +14,22 @@ const server = app.listen(env.PORT, () => {
 
 function shutdown(signal: string): void {
   logger.info('Shutdown signal received, closing HTTP server', { signal });
-  server.close((err) => {
+  server.close(async (err) => {
     if (err) {
       logger.error('Error while closing HTTP server', { errorMessage: err.message });
       process.exit(1);
     }
-    logger.info('HTTP server closed cleanly');
-    process.exit(0);
+    try {
+      await prisma.$disconnect();
+      logger.info('HTTP server and database connections closed cleanly');
+      process.exit(0);
+    } catch (disconnectErr) {
+      logger.error('Error disconnecting Prisma client', {
+        errorMessage:
+          disconnectErr instanceof Error ? disconnectErr.message : 'Unknown disconnect error',
+      });
+      process.exit(1);
+    }
   });
 }
 

@@ -6,8 +6,9 @@ Applications submit multi-step DAG workflows, and separate background worker pro
 
 ## Current Milestone Status
 
-- **M1 — Foundation** *(In Progress)*: Project setup, strict TypeScript, Express API shell, structured JSON logging, centralized error middleware, Zod workflow schema validation (including cycle detection), explicit state-transition specification, Prisma schema, and Docker Compose PostgreSQL setup.
-- **M2–M7**: Planned sequentially per the engineering blueprint.
+- **M1 — Foundation:** Project setup, strict TypeScript, Express API shell, structured JSON logging, centralized error middleware, Zod workflow schema validation (including cycle detection), explicit state-transition specification, Prisma schema, and Docker Compose PostgreSQL setup. *(Initial migration pending PostgreSQL startup.)*
+- **M2 — Workflow Model & Core APIs:** Versioned workflow definitions, transactional workflow run creation (`WorkflowRun`, `TaskRun`, `TaskDependency`, `WorkflowEvent`), idempotency key handling, task/event inspection endpoints, and `/ready` database check.
+- **M3–M7:** Worker execution, retry policy, multi-worker concurrency + expired lease recovery, operator controls, load testing, and docs.
 
 ## Tech Stack
 
@@ -17,6 +18,20 @@ Applications submit multi-step DAG workflows, and separate background worker pro
 - **Database & ORM:** PostgreSQL 16 + Prisma ORM
 - **Testing:** Vitest + Supertest
 - **Local Infrastructure:** Docker Compose
+
+## Implemented API Endpoints (M1 + M2)
+
+| Method & Route | Purpose |
+| :--- | :--- |
+| `GET /health` | Liveness check |
+| `GET /ready` | Readiness check (PostgreSQL connectivity) |
+| `POST /api/workflow-definitions` | Create a versioned DAG workflow template |
+| `GET /api/workflow-definitions` | List templates (filterable by `name`, paginated) |
+| `GET /api/workflow-definitions/:id` | Get a single workflow template |
+| `POST /api/workflows` | Start a workflow run transactionally (supports `Idempotency-Key`) |
+| `GET /api/workflows/:id` | Get run status + task summary counts |
+| `GET /api/workflows/:id/tasks` | List task runs and dependencies for a workflow |
+| `GET /api/workflows/:id/events` | List paginated workflow audit events |
 
 ## Quick Start (Local Development)
 
@@ -30,7 +45,7 @@ Applications submit multi-step DAG workflows, and separate background worker pro
    npm install
    ```
 
-3. **Start PostgreSQL with Docker Compose**
+3. **Start PostgreSQL (Docker Compose or local PostgreSQL 16)**
    ```bash
    docker compose up -d
    ```
@@ -38,7 +53,7 @@ Applications submit multi-step DAG workflows, and separate background worker pro
 4. **Run Prisma migrations & generate client**
    ```bash
    npm run prisma:generate
-   npm run prisma:migrate
+   npm run prisma:migrate -- --name init
    ```
 
 5. **Start the API server**
@@ -46,12 +61,12 @@ Applications submit multi-step DAG workflows, and separate background worker pro
    npm run dev
    ```
 
-6. **Verify health & run tests**
+6. **Run checks & tests**
    ```bash
-   curl http://localhost:3000/health
-   npm test
    npm run typecheck
    npm run lint
+   npm test
+   npm run test:integration   # requires running & migrated PostgreSQL
    ```
 
 ## Documentation
