@@ -1,0 +1,28 @@
+{
+  "name": "document-review",
+  "version": 1,
+  "tasks": [
+    {
+      "key": "validate",
+      "type": "validate-document",
+      "dependsOn": []
+    },
+    {
+      "key": "process",
+      "type": "process-document",
+      "dependsOn": ["validate"],
+      "maxAttempts": 3
+    },
+    {
+      "key": "approval",
+      "type": "wait-for-approval",
+      "dependsOn": ["process"]
+    },
+    {
+      "key": "notify",
+      "type": "send-notification",
+      "dependsOn": ["approval"],
+      "maxAttempts": 3
+    }
+  ]
+}

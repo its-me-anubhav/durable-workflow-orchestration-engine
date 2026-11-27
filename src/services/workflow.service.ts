@@ -12,7 +12,11 @@ import {
   WorkflowEventRecord,
   WorkflowRunWithSummary,
 } from '../types/domain.types';
-import { PaginationQuery, StartWorkflowInput } from '../validation/workflow.schema';
+import {
+  ListWorkflowsQuery,
+  PaginationQuery,
+  StartWorkflowInput,
+} from '../validation/workflow.schema';
 
 export class WorkflowService {
   constructor(
@@ -76,6 +80,10 @@ export class WorkflowService {
     );
 
     return result;
+  }
+
+  async listWorkflows(query: ListWorkflowsQuery): Promise<PaginatedResult<WorkflowRunWithSummary>> {
+    return this.workflowRepo.listRuns(query);
   }
 
   async getWorkflowById(id: string): Promise<WorkflowRunWithSummary> {

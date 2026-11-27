@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ALLOWED_TASK_TYPES } from '../types/workflow.types';
+import { ALLOWED_TASK_TYPES, WORKFLOW_STATUSES } from '../types/workflow.types';
 
 const slugRegex = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -125,6 +125,10 @@ export const listDefinitionsQuerySchema = paginationQuerySchema.extend({
   name: z.string().trim().min(1).max(100).optional(),
 });
 
+export const listWorkflowsQuerySchema = paginationQuerySchema.extend({
+  status: z.enum(WORKFLOW_STATUSES).optional(),
+});
+
 export const startWorkflowSchema = z.object({
   definitionId: z.string().uuid('definitionId must be a valid UUID'),
   input: z.record(z.unknown()).default({}),
@@ -136,3 +140,4 @@ export type CreateWorkflowDefinitionInput = z.infer<typeof createWorkflowDefinit
 export type StartWorkflowInput = z.infer<typeof startWorkflowSchema>;
 export type PaginationQuery = z.infer<typeof paginationQuerySchema>;
 export type ListDefinitionsQuery = z.infer<typeof listDefinitionsQuerySchema>;
+export type ListWorkflowsQuery = z.infer<typeof listWorkflowsQuerySchema>;

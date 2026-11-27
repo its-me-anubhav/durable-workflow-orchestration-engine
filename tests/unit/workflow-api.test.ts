@@ -154,6 +154,18 @@ function createInMemoryRepos(): {
       return { run, created: true };
     },
 
+    async listRuns(query) {
+      const filtered = [...runs.values()]
+        .filter((r) => (!query.status ? true : r.status === query.status))
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      return {
+        items: filtered.slice(query.offset, query.offset + query.limit),
+        total: filtered.length,
+        limit: query.limit,
+        offset: query.offset,
+      };
+    },
+
     async findRunById(id) {
       return runs.get(id) ?? null;
     },
@@ -433,6 +445,15 @@ describe('Milestone 2 & 6 Workflow Definitions, Runs, and Operations API', () =>
     const getRes = await request(app).get(`/api/workflows/${workflowId}`);
     expect(getRes.status).toBe(200);
     expect(getRes.body.data.id).toBe(workflowId);
+
+    const listRunsRes = await request(app).get('/api/workflows?status=PENDING');
+    expect(listRunsRes.status).toBe(200);
+    expect(listRunsRes.body.data).toHaveLength(1);
+    expect(listRunsRes.body.meta.total).toBe(1);
+
+    const openApiRes = await request(app).get('/api/openapi.json');
+    expect(openApiRes.status).toBe(200);
+    expect(openApiRes.body.openapi).toBe('3.0.3');
 
     const tasksRes = await request(app).get(`/api/workflows/${workflowId}/tasks`);
     expect(tasksRes.status).toBe(200);

@@ -11,7 +11,7 @@ import {
   WorkflowTaskSummary,
 } from '../types/domain.types';
 import { TaskStatus, WorkflowStatus } from '../types/workflow.types';
-import { PaginationQuery } from '../validation/workflow.schema';
+import { ListWorkflowsQuery, PaginationQuery } from '../validation/workflow.schema';
 import { prisma } from './prisma';
 
 export interface CreateWorkflowRunParams {
@@ -35,6 +35,7 @@ export interface CancelWorkflowResult {
 
 export interface WorkflowRepository {
   createRun(params: CreateWorkflowRunParams): Promise<CreateWorkflowRunResult>;
+  listRuns(query: ListWorkflowsQuery): Promise<PaginatedResult<WorkflowRunWithSummary>>;
   findRunById(id: string): Promise<WorkflowRunWithSummary | null>;
   findRunByIdempotencyKey(idempotencyKey: string): Promise<WorkflowRunWithSummary | null>;
   listTasksByWorkflowId(workflowRunId: string): Promise<TaskRunRecord[]>;
@@ -202,6 +203,34 @@ export const prismaWorkflowRepository: WorkflowRepository = {
       }
       throw error;
     }
+  },
+
+  async listRuns(query) {
+    const where: Prisma.WorkflowRunWhereInput = query.status ? { status: query.status } : {};
+    const [rows, total] = await prisma.$transaction([
+      prisma.workflowRun.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take: query.limit,
+        skip: query.offset,
+        include: {
+          tasks: {
+            select: { status: true },
+          },
+        },
+      }),
+      prisma.workflowRun.count({ where }),
+    ]);
+
+    return {
+      items: rows.map((row) => ({
+        ...mapRun(row),
+        taskSummary: buildTaskSummary(row.tasks.map((t) => t.status as TaskStatus)),
+      })),
+      total,
+      limit: query.limit,
+      offset: query.offset,
+    };
   },
 
   async findRunById(id) {

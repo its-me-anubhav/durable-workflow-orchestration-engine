@@ -11,6 +11,7 @@ import {
   WorkflowDefinitionRepository,
 } from './repositories/workflow-definition.repository';
 import { prismaWorkflowRepository, WorkflowRepository } from './repositories/workflow.repository';
+import { createDocsRouter } from './routes/docs.routes';
 import { createHealthRouter, DatabaseReadinessCheck } from './routes/health.routes';
 import { createTaskRouter } from './routes/task.routes';
 import { createWorkflowDefinitionRouter } from './routes/workflow-definition.routes';
@@ -74,6 +75,7 @@ export function createApp(deps: AppDependencies = {}): Express {
   app.use(express.json({ limit: '256kb' }));
 
   app.use(createHealthRouter(deps.checkDatabaseReadiness));
+  app.use(createDocsRouter());
   app.use('/api/workflow-definitions', createWorkflowDefinitionRouter(definitionController));
   app.use('/api/workflows', createWorkflowRouter(workflowController));
   app.use('/api/tasks', createTaskRouter(taskController));

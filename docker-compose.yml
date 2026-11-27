@@ -17,5 +17,57 @@ services:
       timeout: 5s
       retries: 5
 
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["full"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-workflow_user}:${POSTGRES_PASSWORD:-workflow_pass}@postgres:5432/${POSTGRES_DB:-workflow_engine}?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["npx", "prisma", "migrate", "deploy"]
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["full"]
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      LOG_LEVEL: info
+      DATABASE_URL: postgresql://${POSTGRES_USER:-workflow_user}:${POSTGRES_PASSWORD:-workflow_pass}@postgres:5432/${POSTGRES_DB:-workflow_engine}?schema=public
+    ports:
+      - "${PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    command: ["node", "dist/server.js"]
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["full"]
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: info
+      DATABASE_URL: postgresql://${POSTGRES_USER:-workflow_user}:${POSTGRES_PASSWORD:-workflow_pass}@postgres:5432/${POSTGRES_DB:-workflow_engine}?schema=public
+      WORKER_POLL_INTERVAL_MS: ${WORKER_POLL_INTERVAL_MS:-500}
+      WORKER_LEASE_DURATION_MS: ${WORKER_LEASE_DURATION_MS:-30000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    command: ["node", "dist/workers/worker.js"]
+    restart: unless-stopped
+
 volumes:
   postgres_data:

@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { WorkflowService } from '../services/workflow.service';
 import {
+  listWorkflowsQuerySchema,
   paginationQuerySchema,
   startWorkflowSchema,
   uuidParamSchema,
@@ -25,6 +26,15 @@ export class WorkflowController {
     res.status(result.created ? 201 : 200).json({
       data: result.run,
       meta: { idempotentReplay: !result.created },
+    });
+  };
+
+  list = async (req: Request, res: Response): Promise<void> => {
+    const query = listWorkflowsQuerySchema.parse(req.query);
+    const result = await this.service.listWorkflows(query);
+    res.status(200).json({
+      data: result.items,
+      meta: { total: result.total, limit: result.limit, offset: result.offset },
     });
   };
 
