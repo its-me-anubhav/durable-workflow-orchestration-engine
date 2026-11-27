@@ -40,6 +40,7 @@ function makeMockTaskRepo(overrides: Partial<TaskRepository> = {}): TaskReposito
     failTaskTerminal: vi.fn().mockResolvedValue({ workflowFailed: true }),
     renewTaskLease: vi.fn().mockResolvedValue(true),
     recoverExpiredLeases: vi.fn().mockResolvedValue(emptyRecoveryResult),
+    retryFailedTask: vi.fn(),
     ...overrides,
   };
 }

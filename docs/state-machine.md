@@ -16,8 +16,15 @@ Before implementing state-mutating services and workers, all legal and illegal t
 | `PAUSED` | `RUNNING` | Operator resumes paused workflow |
 | `PAUSED` | `CANCELLED` | Operator cancels paused workflow |
 | `COMPLETED` | *(none)* | Terminal state |
-| `FAILED` | *(none)* | Terminal state |
+| `FAILED` | `RUNNING` | Reopened when operator manually retries an eligible failed task |
 | `CANCELLED` | *(none)* | Terminal state |
+
+## 3. Operator Control Semantics (Milestone 6)
+
+- **Pause (`POST /api/workflows/:id/pause`):** Transitions `PENDING` or `RUNNING` -> `PAUSED`. Workers stop claiming `READY` tasks for paused workflows immediately; already in-flight `RUNNING` tasks are allowed to finish safely without mid-flight interruption.
+- **Resume (`POST /api/workflows/:id/resume`):** Transitions `PAUSED` -> `RUNNING` (or directly completes/fails if all tasks finished while paused). Pending `READY` tasks become claimable again.
+- **Cancel (`POST /api/workflows/:id/cancel`):** Idempotent when already `CANCELLED`. Rejects `COMPLETED`/`FAILED` with `409 Conflict`. Transitions `PENDING`/`READY` tasks to `CANCELLED`, blocks retries/unblocking for any in-flight tasks, and marks `WorkflowRun` `CANCELLED`.
+- **Manual Task Retry (`POST /api/tasks/:id/retry`):** Only allowed for `FAILED` tasks whose parent workflow is not `COMPLETED` or `CANCELLED`. Preserves all prior `TaskAttempt` rows and `attemptCount`, ensures `maxAttempts >= attemptCount + 1`, transitions `TaskRun` `FAILED -> READY`, and reopens `FAILED` workflows to `RUNNING`.
 
 ## 2. TaskRun States
 

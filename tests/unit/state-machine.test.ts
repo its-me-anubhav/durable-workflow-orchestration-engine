@@ -15,9 +15,10 @@ describe('State machine transitions', () => {
     expect(canTransitionWorkflow('RUNNING', 'COMPLETED')).toBe(true);
   });
 
-  it('rejects transitions out of terminal workflow states', () => {
+  it('rejects transitions out of terminal workflow states and allows FAILED -> RUNNING reopen on retry', () => {
     expect(() => assertWorkflowTransition('COMPLETED', 'RUNNING')).toThrow(ConflictError);
     expect(() => assertWorkflowTransition('FAILED', 'PENDING')).toThrow(ConflictError);
+    expect(canTransitionWorkflow('FAILED', 'RUNNING')).toBe(true);
     expect(() => assertWorkflowTransition('CANCELLED', 'RUNNING')).toThrow(ConflictError);
   });
 

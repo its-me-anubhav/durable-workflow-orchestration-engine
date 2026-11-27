@@ -2,27 +2,43 @@ import crypto from 'node:crypto';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app';
-import { ConflictError } from '../../src/errors/app-error';
+import { ConflictError, NotFoundError } from '../../src/errors/app-error';
+import { TaskRepository } from '../../src/repositories/task.repository';
 import { WorkflowDefinitionRepository } from '../../src/repositories/workflow-definition.repository';
 import {
+  buildTaskSummary,
   CreateWorkflowRunParams,
   WorkflowRepository,
 } from '../../src/repositories/workflow.repository';
+import {
+  assertTaskTransition,
+  assertWorkflowTransition,
+} from '../../src/services/state-machine.service';
 import {
   TaskRunRecord,
   WorkflowDefinitionRecord,
   WorkflowEventRecord,
   WorkflowRunWithSummary,
 } from '../../src/types/domain.types';
+import { TaskStatus, WorkflowStatus } from '../../src/types/workflow.types';
 
 function createInMemoryRepos(): {
   definitionRepository: WorkflowDefinitionRepository;
   workflowRepository: WorkflowRepository;
+  taskRepository: TaskRepository;
 } {
   const definitions = new Map<string, WorkflowDefinitionRecord>();
   const runs = new Map<string, WorkflowRunWithSummary>();
   const tasksByRun = new Map<string, TaskRunRecord[]>();
   const eventsByRun = new Map<string, WorkflowEventRecord[]>();
+
+  const refreshSummary = (runId: string): void => {
+    const run = runs.get(runId);
+    const tasks = tasksByRun.get(runId);
+    if (run && tasks) {
+      run.taskSummary = buildTaskSummary(tasks.map((t) => t.status));
+    }
+  };
 
   const definitionRepository: WorkflowDefinitionRepository = {
     async create(input) {
@@ -103,9 +119,6 @@ function createInMemoryRepos(): {
         finishedAt: null,
       }));
 
-      const readyCount = taskRecords.filter((t) => t.status === 'READY').length;
-      const pendingCount = taskRecords.filter((t) => t.status === 'PENDING').length;
-
       const run: WorkflowRunWithSummary = {
         id: runId,
         definitionId: params.definitionId,
@@ -118,15 +131,7 @@ function createInMemoryRepos(): {
         updatedAt: now,
         startedAt: null,
         finishedAt: null,
-        taskSummary: {
-          total: taskRecords.length,
-          pending: pendingCount,
-          ready: readyCount,
-          running: 0,
-          completed: 0,
-          failed: 0,
-          cancelled: 0,
-        },
+        taskSummary: buildTaskSummary(taskRecords.map((t) => t.status)),
       };
 
       runs.set(runId, run);
@@ -173,12 +178,122 @@ function createInMemoryRepos(): {
         offset: query.offset,
       };
     },
+
+    async pauseRun(id) {
+      const run = runs.get(id);
+      if (!run) throw new NotFoundError(`Workflow run "${id}" not found`, 'WORKFLOW_NOT_FOUND');
+      assertWorkflowTransition(run.status, 'PAUSED');
+      run.status = 'PAUSED';
+      eventsByRun.get(id)?.push({
+        id: crypto.randomUUID(),
+        workflowRunId: id,
+        taskRunId: null,
+        eventType: 'WORKFLOW_PAUSED',
+        payloadJson: {},
+        createdAt: new Date(),
+      });
+      return run;
+    },
+
+    async resumeRun(id) {
+      const run = runs.get(id);
+      if (!run) throw new NotFoundError(`Workflow run "${id}" not found`, 'WORKFLOW_NOT_FOUND');
+      if (run.status !== 'PAUSED') {
+        throw new ConflictError(
+          `Cannot resume workflow from status ${run.status}; workflow must be PAUSED`,
+        );
+      }
+      assertWorkflowTransition(run.status, 'RUNNING');
+      run.status = 'RUNNING';
+      eventsByRun.get(id)?.push({
+        id: crypto.randomUUID(),
+        workflowRunId: id,
+        taskRunId: null,
+        eventType: 'WORKFLOW_RESUMED',
+        payloadJson: {},
+        createdAt: new Date(),
+      });
+      return run;
+    },
+
+    async cancelRun(id) {
+      const run = runs.get(id);
+      if (!run) throw new NotFoundError(`Workflow run "${id}" not found`, 'WORKFLOW_NOT_FOUND');
+      if (run.status === 'CANCELLED') return { run, alreadyCancelled: true };
+      assertWorkflowTransition(run.status, 'CANCELLED');
+      run.status = 'CANCELLED';
+      for (const t of tasksByRun.get(id) ?? []) {
+        if (t.status === 'PENDING' || t.status === 'READY') {
+          t.status = 'CANCELLED';
+        }
+      }
+      refreshSummary(id);
+      eventsByRun.get(id)?.push({
+        id: crypto.randomUUID(),
+        workflowRunId: id,
+        taskRunId: null,
+        eventType: 'WORKFLOW_CANCELLED',
+        payloadJson: {},
+        createdAt: new Date(),
+      });
+      return { run, alreadyCancelled: false };
+    },
   };
 
-  return { definitionRepository, workflowRepository };
+  const taskRepository: TaskRepository = {
+    async claimNextTask() {
+      return null;
+    },
+    async completeTask() {
+      return { unblockedTaskKeys: [], workflowCompleted: false };
+    },
+    async scheduleTaskRetry() {
+      return { retryAt: new Date() };
+    },
+    async failTaskTerminal() {
+      return { workflowFailed: false };
+    },
+    async renewTaskLease() {
+      return true;
+    },
+    async recoverExpiredLeases() {
+      return {
+        recoveredToReadyCount: 0,
+        failedMaxAttemptsCount: 0,
+        cancelledCount: 0,
+        recoveredTaskIds: [],
+      };
+    },
+    async retryFailedTask(taskRunId) {
+      for (const [runId, tasks] of tasksByRun.entries()) {
+        const task = tasks.find((t) => t.id === taskRunId);
+        if (!task) continue;
+
+        const run = runs.get(runId)!;
+        if (run.status === 'COMPLETED' || run.status === 'CANCELLED') {
+          throw new ConflictError(`Cannot retry when workflow is ${run.status}`);
+        }
+        assertTaskTransition(task.status as TaskStatus, 'READY');
+        task.status = 'READY';
+        task.maxAttempts = Math.max(task.maxAttempts, task.attemptCount + 1);
+
+        let workflowReopened = false;
+        if (run.status === ('FAILED' as WorkflowStatus)) {
+          assertWorkflowTransition('FAILED', 'RUNNING');
+          run.status = 'RUNNING';
+          workflowReopened = true;
+        }
+        refreshSummary(runId);
+        return { task, workflowReopened };
+      }
+      throw new NotFoundError(`Task run "${taskRunId}" not found`, 'TASK_NOT_FOUND');
+    },
+  };
+
+  return { definitionRepository, workflowRepository, taskRepository };
 }
 
-describe('Milestone 2 Workflow Definitions and Runs API', () => {
+describe('Milestone 2 & 6 Workflow Definitions, Runs, and Operations API', () => {
   it('GET /ready reports 200 when database is connected and 503 when disconnected', async () => {
     const readyApp = createApp({
       ...createInMemoryRepos(),
@@ -339,5 +454,56 @@ describe('Milestone 2 Workflow Definitions and Runs API', () => {
 
     const missingTasksRes = await request(app).get(`/api/workflows/${crypto.randomUUID()}/tasks`);
     expect(missingTasksRes.status).toBe(404);
+  });
+
+  it('enforces pause, resume, idempotent cancel, and task retry state validation rules', async () => {
+    const repos = createInMemoryRepos();
+    const app = createApp({ ...repos, checkDatabaseReadiness: async () => true });
+
+    const defRes = await request(app)
+      .post('/api/workflow-definitions')
+      .send({
+        name: 'ops-flow',
+        version: 1,
+        tasks: [{ key: 'validate', type: 'validate-document', dependsOn: [] }],
+      });
+    const runRes = await request(app)
+      .post('/api/workflows')
+      .send({ definitionId: defRes.body.data.id, input: { documentId: 'doc-ops' } });
+    const workflowId = runRes.body.data.id as string;
+
+    // Cannot resume a PENDING workflow
+    const badResumeRes = await request(app).post(`/api/workflows/${workflowId}/resume`);
+    expect(badResumeRes.status).toBe(409);
+
+    // Pause -> OK; pause again -> 409; resume -> OK
+    const pauseRes = await request(app).post(`/api/workflows/${workflowId}/pause`);
+    expect(pauseRes.status).toBe(200);
+    expect(pauseRes.body.data.status).toBe('PAUSED');
+
+    const doublePauseRes = await request(app).post(`/api/workflows/${workflowId}/pause`);
+    expect(doublePauseRes.status).toBe(409);
+
+    const resumeRes = await request(app).post(`/api/workflows/${workflowId}/resume`);
+    expect(resumeRes.status).toBe(200);
+    expect(resumeRes.body.data.status).toBe('RUNNING');
+
+    // Cancel twice -> first cancels, second is idempotent
+    const cancel1 = await request(app).post(`/api/workflows/${workflowId}/cancel`);
+    expect(cancel1.status).toBe(200);
+    expect(cancel1.body.data.status).toBe('CANCELLED');
+    expect(cancel1.body.meta.alreadyCancelled).toBe(false);
+
+    const cancel2 = await request(app).post(`/api/workflows/${workflowId}/cancel`);
+    expect(cancel2.status).toBe(200);
+    expect(cancel2.body.meta.alreadyCancelled).toBe(true);
+
+    // Cannot pause or resume a CANCELLED workflow
+    expect((await request(app).post(`/api/workflows/${workflowId}/pause`)).status).toBe(409);
+    expect((await request(app).post(`/api/workflows/${workflowId}/resume`)).status).toBe(409);
+
+    // Unknown task retry -> 404; invalid UUID -> 400
+    expect((await request(app).post(`/api/tasks/${crypto.randomUUID()}/retry`)).status).toBe(404);
+    expect((await request(app).post('/api/tasks/bad-uuid/retry')).status).toBe(400);
   });
 });

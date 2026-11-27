@@ -11,7 +11,8 @@ Applications submit multi-step DAG workflows, and separate background worker pro
 - **M3 — Single Worker:** Explicit allowlisted `TaskRegistry`, document-review task handlers, separate worker CLI process (`npm run worker`), transactional claiming (`FOR UPDATE SKIP LOCKED`), attempt tracking, DAG dependency unblocking, and end-to-end PostgreSQL tests.
 - **M4 — Retry Policy:** Transient vs. permanent error classification, bounded retries (`maxAttempts`), exponential backoff with equal jitter, scheduled `retryAt` execution, attempt history via API, and deterministic + PostgreSQL retry tests.
 - **M5 — Concurrency & Recovery:** Parallel multi-worker claiming via `FOR UPDATE OF tr SKIP LOCKED`, periodic lease-renewal heartbeats, expired-lease crash recovery (`TaskScheduler`), stale-worker `LEASE_LOST` protection, `WorkerMetrics`, and PostgreSQL concurrency/crash-recovery tests.
-- **M6–M7:** Operator controls (`pause`, `resume`, `cancel`, `retry`), load testing, and docs.
+- **M6 — Operations:** Operator endpoints (`pause`, `resume`, `cancel`, manual task `retry`) enforcing documented state-transition rules, cooperative cancellation semantics, preserved attempt history, and PostgreSQL integration tests.
+- **M7:** Dockerfiles, CI pipeline, OpenAPI docs, load test benchmarks, and final polish.
 
 ## Tech Stack
 
@@ -22,7 +23,7 @@ Applications submit multi-step DAG workflows, and separate background worker pro
 - **Testing:** Vitest + Supertest
 - **Local Infrastructure:** Docker Compose
 
-## Implemented API Endpoints (M1 + M2)
+## Implemented API Endpoints (M1 – M6)
 
 | Method & Route | Purpose |
 | :--- | :--- |
@@ -33,8 +34,12 @@ Applications submit multi-step DAG workflows, and separate background worker pro
 | `GET /api/workflow-definitions/:id` | Get a single workflow template |
 | `POST /api/workflows` | Start a workflow run transactionally (supports `Idempotency-Key`) |
 | `GET /api/workflows/:id` | Get run status + task summary counts |
-| `GET /api/workflows/:id/tasks` | List task runs and dependencies for a workflow |
+| `GET /api/workflows/:id/tasks` | List task runs, dependencies, and attempt history |
 | `GET /api/workflows/:id/events` | List paginated workflow audit events |
+| `POST /api/workflows/:id/pause` | Pause workflow (blocks new task claims; allows in-flight tasks to finish) |
+| `POST /api/workflows/:id/resume` | Resume a paused workflow |
+| `POST /api/workflows/:id/cancel` | Cancel workflow and non-running tasks (idempotent) |
+| `POST /api/tasks/:id/retry` | Manually retry a failed task while preserving prior attempts |
 
 ## Quick Start (Local Development)
 

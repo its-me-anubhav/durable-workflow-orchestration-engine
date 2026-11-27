@@ -1,23 +1,28 @@
 import crypto from 'node:crypto';
 import express, { Express, NextFunction, Request, Response } from 'express';
+import { TaskController } from './controllers/task.controller';
 import { WorkflowDefinitionController } from './controllers/workflow-definition.controller';
 import { WorkflowController } from './controllers/workflow.controller';
 import { errorMiddleware, NotFoundError } from './errors/app-error';
 import { logger } from './observability/logger';
+import { prismaTaskRepository, TaskRepository } from './repositories/task.repository';
 import {
   prismaWorkflowDefinitionRepository,
   WorkflowDefinitionRepository,
 } from './repositories/workflow-definition.repository';
 import { prismaWorkflowRepository, WorkflowRepository } from './repositories/workflow.repository';
 import { createHealthRouter, DatabaseReadinessCheck } from './routes/health.routes';
+import { createTaskRouter } from './routes/task.routes';
 import { createWorkflowDefinitionRouter } from './routes/workflow-definition.routes';
 import { createWorkflowRouter } from './routes/workflow.routes';
+import { TaskService } from './services/task.service';
 import { WorkflowDefinitionService } from './services/workflow-definition.service';
 import { WorkflowService } from './services/workflow.service';
 
 export interface AppDependencies {
   definitionRepository?: WorkflowDefinitionRepository;
   workflowRepository?: WorkflowRepository;
+  taskRepository?: TaskRepository;
   checkDatabaseReadiness?: DatabaseReadinessCheck;
 }
 
@@ -52,12 +57,15 @@ function requestContextMiddleware(req: Request, res: Response, next: NextFunctio
 export function createApp(deps: AppDependencies = {}): Express {
   const definitionRepo = deps.definitionRepository ?? prismaWorkflowDefinitionRepository;
   const workflowRepo = deps.workflowRepository ?? prismaWorkflowRepository;
+  const taskRepo = deps.taskRepository ?? prismaTaskRepository;
 
   const definitionService = new WorkflowDefinitionService(definitionRepo);
   const workflowService = new WorkflowService(definitionRepo, workflowRepo);
+  const taskService = new TaskService(taskRepo);
 
   const definitionController = new WorkflowDefinitionController(definitionService);
   const workflowController = new WorkflowController(workflowService);
+  const taskController = new TaskController(taskService);
 
   const app = express();
 
@@ -68,6 +76,7 @@ export function createApp(deps: AppDependencies = {}): Express {
   app.use(createHealthRouter(deps.checkDatabaseReadiness));
   app.use('/api/workflow-definitions', createWorkflowDefinitionRouter(definitionController));
   app.use('/api/workflows', createWorkflowRouter(workflowController));
+  app.use('/api/tasks', createTaskRouter(taskController));
 
   app.use((req: Request, _res: Response, next: NextFunction) => {
     next(new NotFoundError(`Route ${req.method} ${req.originalUrl} not found`, 'ROUTE_NOT_FOUND'));

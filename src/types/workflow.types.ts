@@ -36,14 +36,15 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 
 /**
  * Explicit legal transition map for WorkflowRun states.
- * Terminal states (COMPLETED, FAILED, CANCELLED) have no outgoing transitions.
+ * FAILED may reopen to RUNNING only when an operator manually retries a failed task.
+ * COMPLETED and CANCELLED are strictly terminal.
  */
 export const WORKFLOW_TRANSITIONS: Record<WorkflowStatus, readonly WorkflowStatus[]> = {
   PENDING: ['RUNNING', 'PAUSED', 'CANCELLED'],
   RUNNING: ['PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED'],
   PAUSED: ['RUNNING', 'CANCELLED'],
   COMPLETED: [],
-  FAILED: [],
+  FAILED: ['RUNNING'],
   CANCELLED: [],
 };
 

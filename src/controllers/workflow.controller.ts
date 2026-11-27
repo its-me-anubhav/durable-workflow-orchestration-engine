@@ -49,4 +49,25 @@ export class WorkflowController {
       meta: { total: result.total, limit: result.limit, offset: result.offset },
     });
   };
+
+  pause = async (req: Request, res: Response): Promise<void> => {
+    const { id } = uuidParamSchema.parse(req.params);
+    const run = await this.service.pauseWorkflow(id, req.requestId);
+    res.status(200).json({ data: run });
+  };
+
+  resume = async (req: Request, res: Response): Promise<void> => {
+    const { id } = uuidParamSchema.parse(req.params);
+    const run = await this.service.resumeWorkflow(id, req.requestId);
+    res.status(200).json({ data: run });
+  };
+
+  cancel = async (req: Request, res: Response): Promise<void> => {
+    const { id } = uuidParamSchema.parse(req.params);
+    const result = await this.service.cancelWorkflow(id, req.requestId);
+    res.status(200).json({
+      data: result.run,
+      meta: { alreadyCancelled: result.alreadyCancelled },
+    });
+  };
 }

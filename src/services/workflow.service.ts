@@ -1,7 +1,11 @@
 import { ConflictError, NotFoundError } from '../errors/app-error';
 import { logger } from '../observability/logger';
 import { WorkflowDefinitionRepository } from '../repositories/workflow-definition.repository';
-import { CreateWorkflowRunResult, WorkflowRepository } from '../repositories/workflow.repository';
+import {
+  CancelWorkflowResult,
+  CreateWorkflowRunResult,
+  WorkflowRepository,
+} from '../repositories/workflow.repository';
 import {
   PaginatedResult,
   TaskRunRecord,
@@ -93,5 +97,26 @@ export class WorkflowService {
   ): Promise<PaginatedResult<WorkflowEventRecord>> {
     await this.getWorkflowById(workflowRunId);
     return this.workflowRepo.listEventsByWorkflowId(workflowRunId, query);
+  }
+
+  async pauseWorkflow(id: string, requestId?: string): Promise<WorkflowRunWithSummary> {
+    const run = await this.workflowRepo.pauseRun(id, requestId);
+    logger.info('Workflow run paused', { requestId, workflowId: id });
+    return run;
+  }
+
+  async resumeWorkflow(id: string, requestId?: string): Promise<WorkflowRunWithSummary> {
+    const run = await this.workflowRepo.resumeRun(id, requestId);
+    logger.info('Workflow run resumed', { requestId, workflowId: id, status: run.status });
+    return run;
+  }
+
+  async cancelWorkflow(id: string, requestId?: string): Promise<CancelWorkflowResult> {
+    const result = await this.workflowRepo.cancelRun(id, requestId);
+    logger.info(
+      result.alreadyCancelled ? 'Workflow cancel idempotent replay' : 'Workflow run cancelled',
+      { requestId, workflowId: id },
+    );
+    return result;
   }
 }

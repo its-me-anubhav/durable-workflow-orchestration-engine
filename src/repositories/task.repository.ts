@@ -1,7 +1,8 @@
 import { Prisma } from '@prisma/client';
-import { ConflictError } from '../errors/app-error';
+import { ConflictError, NotFoundError } from '../errors/app-error';
 import { TerminalFailureReason } from '../services/retry-policy.service';
 import { assertTaskTransition, assertWorkflowTransition } from '../services/state-machine.service';
+import { TaskRunRecord } from '../types/domain.types';
 import { TaskStatus, WorkflowStatus } from '../types/workflow.types';
 import { prisma } from './prisma';
 
@@ -79,6 +80,11 @@ export interface RecoverExpiredLeasesResult {
   recoveredTaskIds: string[];
 }
 
+export interface ManualRetryTaskResult {
+  task: TaskRunRecord;
+  workflowReopened: boolean;
+}
+
 export interface TaskRepository {
   claimNextTask(params: ClaimNextTaskParams): Promise<ClaimedTask | null>;
   completeTask(params: CompleteTaskParams): Promise<CompleteTaskResult>;
@@ -86,6 +92,7 @@ export interface TaskRepository {
   failTaskTerminal(params: FailTaskTerminalParams): Promise<FailTaskTerminalResult>;
   renewTaskLease(params: RenewTaskLeaseParams): Promise<boolean>;
   recoverExpiredLeases(params?: RecoverExpiredLeasesParams): Promise<RecoverExpiredLeasesResult>;
+  retryFailedTask(taskRunId: string, requestId?: string): Promise<ManualRetryTaskResult>;
 }
 
 /**
@@ -121,7 +128,7 @@ async function lockOwnedRunningTask(
 
 /**
  * Prisma-backed task repository using PostgreSQL row locking (FOR UPDATE SKIP LOCKED),
- * lease renewals, expired-lease recovery, and atomic state/event transactions.
+ * lease renewals, expired-lease recovery, manual task retries, and atomic transactions.
  */
 export const prismaTaskRepository: TaskRepository = {
   async claimNextTask({ workerId, leaseDurationMs }) {
@@ -283,6 +290,12 @@ export const prismaTaskRepository: TaskRepository = {
         },
       });
 
+      // If workflow was cancelled while this task was in-flight, do not unblock downstream tasks
+      // or overwrite the CANCELLED workflow status.
+      if (task.workflowRun.status === 'CANCELLED') {
+        return { unblockedTaskKeys: [], workflowCompleted: false };
+      }
+
       const downstreamEdges = await tx.taskDependency.findMany({
         where: { dependsOnTaskRunId: task.id },
         include: {
@@ -381,18 +394,7 @@ export const prismaTaskRepository: TaskRepository = {
   }) {
     return prisma.$transaction(async (tx) => {
       const task = await lockOwnedRunningTask(tx, taskRunId, workerId);
-      assertTaskTransition(task.status as TaskStatus, 'READY');
-
       const now = new Date();
-      await tx.taskRun.update({
-        where: { id: taskRunId },
-        data: {
-          status: 'READY',
-          retryAt,
-          leaseUntil: null,
-          workerId: null,
-        },
-      });
 
       await tx.taskAttempt.update({
         where: { id: attemptId },
@@ -401,6 +403,45 @@ export const prismaTaskRepository: TaskRepository = {
           finishedAt: now,
           errorCode,
           errorMessage,
+        },
+      });
+
+      // Cooperative cancellation: if workflow was cancelled mid-attempt, do not reschedule retries.
+      if (task.workflowRun.status === 'CANCELLED') {
+        assertTaskTransition(task.status as TaskStatus, 'CANCELLED');
+        await tx.taskRun.update({
+          where: { id: taskRunId },
+          data: {
+            status: 'CANCELLED',
+            retryAt: null,
+            leaseUntil: null,
+            workerId: null,
+            finishedAt: now,
+          },
+        });
+        await tx.workflowEvent.create({
+          data: {
+            workflowRunId: task.workflowRunId,
+            taskRunId: task.id,
+            eventType: 'TASK_CANCELLED',
+            payloadJson: {
+              taskKey: task.taskKey,
+              reason: 'WORKFLOW_CANCELLED_BEFORE_RETRY',
+            } as Prisma.InputJsonValue,
+          },
+        });
+        return { retryAt: now };
+      }
+
+      assertTaskTransition(task.status as TaskStatus, 'READY');
+
+      await tx.taskRun.update({
+        where: { id: taskRunId },
+        data: {
+          status: 'READY',
+          retryAt,
+          leaseUntil: null,
+          workerId: null,
         },
       });
 
@@ -502,13 +543,16 @@ export const prismaTaskRepository: TaskRepository = {
 
   async renewTaskLease({ taskRunId, workerId, leaseDurationMs }) {
     const updated = await prisma.$executeRaw`
-      UPDATE "TaskRun"
+      UPDATE "TaskRun" tr
       SET "leaseUntil" = NOW() + (${leaseDurationMs} * INTERVAL '1 millisecond'),
           "updatedAt" = NOW()
-      WHERE id = ${taskRunId}::uuid
-        AND status = 'RUNNING'::"TaskStatus"
-        AND "workerId" = ${workerId}
-        AND "leaseUntil" > NOW()
+      FROM "WorkflowRun" wr
+      WHERE tr.id = ${taskRunId}::uuid
+        AND wr.id = tr."workflowRunId"
+        AND tr.status = 'RUNNING'::"TaskStatus"
+        AND tr."workerId" = ${workerId}
+        AND tr."leaseUntil" > NOW()
+        AND wr.status <> 'CANCELLED'::"WorkflowStatus"
     `;
 
     return Number(updated) === 1;
@@ -625,7 +669,6 @@ export const prismaTaskRepository: TaskRepository = {
           continue;
         }
 
-        // Exhausted maxAttempts across worker crashes -> mark task and workflow FAILED.
         assertTaskTransition(task.status as TaskStatus, 'FAILED');
         await tx.taskRun.update({
           where: { id: task.id },
@@ -697,6 +740,142 @@ export const prismaTaskRepository: TaskRepository = {
       }
 
       return result;
+    });
+  },
+
+  async retryFailedTask(taskRunId, requestId) {
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "TaskRun" WHERE id = ${taskRunId}::uuid FOR UPDATE
+      `;
+
+      const task = await tx.taskRun.findUnique({
+        where: { id: taskRunId },
+        include: {
+          workflowRun: true,
+          dependencies: {
+            include: {
+              dependsOnTaskRun: { select: { taskKey: true } },
+            },
+          },
+          attempts: {
+            orderBy: { attemptNumber: 'asc' },
+            select: {
+              id: true,
+              attemptNumber: true,
+              status: true,
+              startedAt: true,
+              finishedAt: true,
+              errorCode: true,
+              errorMessage: true,
+            },
+          },
+        },
+      });
+
+      if (!task) {
+        throw new NotFoundError(`Task run "${taskRunId}" not found`, 'TASK_NOT_FOUND');
+      }
+
+      const wfStatus = task.workflowRun.status as WorkflowStatus;
+      if (wfStatus === 'COMPLETED' || wfStatus === 'CANCELLED') {
+        throw new ConflictError(
+          `Cannot retry task "${task.taskKey}" when parent workflow is ${wfStatus}`,
+        );
+      }
+
+      assertTaskTransition(task.status as TaskStatus, 'READY');
+
+      // Preserve prior attemptCount and TaskAttempt history while granting at least one new run.
+      const newMaxAttempts = Math.max(task.maxAttempts, task.attemptCount + 1);
+
+      const updatedTask = await tx.taskRun.update({
+        where: { id: task.id },
+        data: {
+          status: 'READY',
+          retryAt: null,
+          leaseUntil: null,
+          workerId: null,
+          finishedAt: null,
+          maxAttempts: newMaxAttempts,
+        },
+      });
+
+      await tx.workflowEvent.create({
+        data: {
+          workflowRunId: task.workflowRunId,
+          taskRunId: task.id,
+          eventType: 'TASK_MANUAL_RETRY_REQUESTED',
+          payloadJson: {
+            taskKey: task.taskKey,
+            previousAttemptCount: task.attemptCount,
+            maxAttempts: newMaxAttempts,
+            ...(requestId ? { requestId } : {}),
+          } as Prisma.InputJsonValue,
+        },
+      });
+
+      let workflowReopened = false;
+      if (wfStatus === 'FAILED') {
+        await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM "WorkflowRun" WHERE id = ${task.workflowRunId}::uuid FOR UPDATE
+        `;
+        assertWorkflowTransition('FAILED', 'RUNNING');
+        await tx.workflowRun.update({
+          where: { id: task.workflowRunId },
+          data: {
+            status: 'RUNNING',
+            finishedAt: null,
+          },
+        });
+        await tx.workflowEvent.create({
+          data: {
+            workflowRunId: task.workflowRunId,
+            taskRunId: task.id,
+            eventType: 'WORKFLOW_REOPENED',
+            payloadJson: {
+              triggeredByTaskId: task.id,
+              taskKey: task.taskKey,
+              ...(requestId ? { requestId } : {}),
+            } as Prisma.InputJsonValue,
+          },
+        });
+        workflowReopened = true;
+      }
+
+      const latestAttempt = task.attempts[task.attempts.length - 1];
+      const latestError =
+        latestAttempt && (latestAttempt.errorCode || latestAttempt.errorMessage)
+          ? {
+              code: latestAttempt.errorCode,
+              message: latestAttempt.errorMessage,
+            }
+          : null;
+
+      return {
+        workflowReopened,
+        task: {
+          id: updatedTask.id,
+          workflowRunId: updatedTask.workflowRunId,
+          taskKey: updatedTask.taskKey,
+          taskType: updatedTask.taskType,
+          status: updatedTask.status as TaskStatus,
+          inputJson: (updatedTask.inputJson as Record<string, unknown>) ?? {},
+          outputJson: (updatedTask.outputJson as Record<string, unknown> | null) ?? null,
+          attemptCount: updatedTask.attemptCount,
+          maxAttempts: updatedTask.maxAttempts,
+          retryAt: updatedTask.retryAt,
+          leaseUntil: updatedTask.leaseUntil,
+          workerId: updatedTask.workerId,
+          dependsOnTaskKeys: task.dependencies.map((d) => d.dependsOnTaskRun.taskKey),
+          attempts: task.attempts,
+          latestError,
+          createdAt: updatedTask.createdAt,
+          updatedAt: updatedTask.updatedAt,
+          startedAt: updatedTask.startedAt,
+          finishedAt: updatedTask.finishedAt,
+        },
+      };
     });
   },
 };

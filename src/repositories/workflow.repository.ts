@@ -1,4 +1,6 @@
 import { Prisma } from '@prisma/client';
+import { ConflictError, NotFoundError } from '../errors/app-error';
+import { assertWorkflowTransition } from '../services/state-machine.service';
 import {
   PaginatedResult,
   StoredTaskDefinition,
@@ -26,6 +28,11 @@ export interface CreateWorkflowRunResult {
   created: boolean;
 }
 
+export interface CancelWorkflowResult {
+  run: WorkflowRunWithSummary;
+  alreadyCancelled: boolean;
+}
+
 export interface WorkflowRepository {
   createRun(params: CreateWorkflowRunParams): Promise<CreateWorkflowRunResult>;
   findRunById(id: string): Promise<WorkflowRunWithSummary | null>;
@@ -35,11 +42,14 @@ export interface WorkflowRepository {
     workflowRunId: string,
     query: PaginationQuery,
   ): Promise<PaginatedResult<WorkflowEventRecord>>;
+  pauseRun(id: string, requestId?: string): Promise<WorkflowRunWithSummary>;
+  resumeRun(id: string, requestId?: string): Promise<WorkflowRunWithSummary>;
+  cancelRun(id: string, requestId?: string): Promise<CancelWorkflowResult>;
 }
 
 const DEFAULT_MAX_ATTEMPTS = 3;
 
-function buildTaskSummary(statuses: readonly TaskStatus[]): WorkflowTaskSummary {
+export function buildTaskSummary(statuses: readonly TaskStatus[]): WorkflowTaskSummary {
   const summary: WorkflowTaskSummary = {
     total: statuses.length,
     pending: 0,
@@ -105,7 +115,7 @@ function mapRun(row: {
 
 /**
  * Prisma-backed repository for workflow runs, task instances, dependencies, and audit events.
- * Uses database transactions so workflow/task creation and initial audit events stay atomic.
+ * Uses database transactions so workflow/task creation, operator controls, and audit events stay atomic.
  */
 export const prismaWorkflowRepository: WorkflowRepository = {
   async createRun(params) {
@@ -178,7 +188,6 @@ export const prismaWorkflowRepository: WorkflowRepository = {
 
       return { run: createdRun, created: true };
     } catch (error) {
-      // Handle concurrent duplicate idempotency key submissions safely.
       if (
         params.idempotencyKey &&
         error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -315,5 +324,233 @@ export const prismaWorkflowRepository: WorkflowRepository = {
       limit: query.limit,
       offset: query.offset,
     };
+  },
+
+  async pauseRun(id, requestId) {
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "WorkflowRun" WHERE id = ${id}::uuid FOR UPDATE
+      `;
+
+      const row = await tx.workflowRun.findUnique({
+        where: { id },
+        include: { tasks: { select: { status: true } } },
+      });
+      if (!row) {
+        throw new NotFoundError(`Workflow run "${id}" not found`, 'WORKFLOW_NOT_FOUND');
+      }
+
+      const previousStatus = row.status as WorkflowStatus;
+      assertWorkflowTransition(previousStatus, 'PAUSED');
+
+      const updated = await tx.workflowRun.update({
+        where: { id },
+        data: { status: 'PAUSED' },
+      });
+
+      const inFlightCount = row.tasks.filter((t) => t.status === 'RUNNING').length;
+      await tx.workflowEvent.create({
+        data: {
+          workflowRunId: id,
+          eventType: 'WORKFLOW_PAUSED',
+          payloadJson: {
+            previousStatus,
+            inFlightTaskCount: inFlightCount,
+            ...(requestId ? { requestId } : {}),
+          } as Prisma.InputJsonValue,
+        },
+      });
+
+      return {
+        ...mapRun(updated),
+        taskSummary: buildTaskSummary(row.tasks.map((t) => t.status as TaskStatus)),
+      };
+    });
+  },
+
+  async resumeRun(id, requestId) {
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "WorkflowRun" WHERE id = ${id}::uuid FOR UPDATE
+      `;
+
+      const row = await tx.workflowRun.findUnique({
+        where: { id },
+        include: { tasks: { select: { taskKey: true, status: true, outputJson: true } } },
+      });
+      if (!row) {
+        throw new NotFoundError(`Workflow run "${id}" not found`, 'WORKFLOW_NOT_FOUND');
+      }
+
+      const previousStatus = row.status as WorkflowStatus;
+      if (previousStatus !== 'PAUSED') {
+        throw new ConflictError(
+          `Cannot resume workflow from status ${previousStatus}; workflow must be PAUSED`,
+        );
+      }
+      assertWorkflowTransition(previousStatus, 'RUNNING');
+
+      const now = new Date();
+      await tx.workflowEvent.create({
+        data: {
+          workflowRunId: id,
+          eventType: 'WORKFLOW_RESUMED',
+          payloadJson: {
+            previousStatus,
+            ...(requestId ? { requestId } : {}),
+          } as Prisma.InputJsonValue,
+        },
+      });
+
+      const statuses = row.tasks.map((t) => t.status as TaskStatus);
+      const allCompleted = row.tasks.length > 0 && row.tasks.every((t) => t.status === 'COMPLETED');
+      const hasFailed = row.tasks.some((t) => t.status === 'FAILED');
+      const hasActiveOrQueued = row.tasks.some(
+        (t) => t.status === 'PENDING' || t.status === 'READY' || t.status === 'RUNNING',
+      );
+
+      let nextStatus: WorkflowStatus = 'RUNNING';
+      let outputJson: Prisma.InputJsonValue | undefined;
+      let finishedAt: Date | null = null;
+
+      if (allCompleted) {
+        assertWorkflowTransition('RUNNING', 'COMPLETED');
+        nextStatus = 'COMPLETED';
+        finishedAt = now;
+        const aggregatedOutputs: Record<string, unknown> = {};
+        for (const t of row.tasks) {
+          aggregatedOutputs[t.taskKey] = t.outputJson;
+        }
+        outputJson = aggregatedOutputs as Prisma.InputJsonValue;
+        await tx.workflowEvent.create({
+          data: {
+            workflowRunId: id,
+            eventType: 'WORKFLOW_COMPLETED',
+            payloadJson: { completedTaskCount: row.tasks.length } as Prisma.InputJsonValue,
+          },
+        });
+      } else if (hasFailed && !hasActiveOrQueued) {
+        assertWorkflowTransition('RUNNING', 'FAILED');
+        nextStatus = 'FAILED';
+        finishedAt = now;
+        await tx.workflowEvent.create({
+          data: {
+            workflowRunId: id,
+            eventType: 'WORKFLOW_FAILED',
+            payloadJson: { reason: 'RESUMED_WITH_TERMINAL_TASK_FAILURE' } as Prisma.InputJsonValue,
+          },
+        });
+      }
+
+      const updated = await tx.workflowRun.update({
+        where: { id },
+        data: {
+          status: nextStatus,
+          startedAt: row.startedAt ?? now,
+          finishedAt,
+          ...(outputJson !== undefined ? { outputJson } : {}),
+        },
+      });
+
+      return {
+        ...mapRun(updated),
+        taskSummary: buildTaskSummary(statuses),
+      };
+    });
+  },
+
+  async cancelRun(id, requestId) {
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "WorkflowRun" WHERE id = ${id}::uuid FOR UPDATE
+      `;
+
+      const row = await tx.workflowRun.findUnique({
+        where: { id },
+        include: { tasks: { select: { id: true, taskKey: true, status: true } } },
+      });
+      if (!row) {
+        throw new NotFoundError(`Workflow run "${id}" not found`, 'WORKFLOW_NOT_FOUND');
+      }
+
+      const previousStatus = row.status as WorkflowStatus;
+      if (previousStatus === 'CANCELLED') {
+        return {
+          run: {
+            ...mapRun(row),
+            taskSummary: buildTaskSummary(row.tasks.map((t) => t.status as TaskStatus)),
+          },
+          alreadyCancelled: true,
+        };
+      }
+
+      assertWorkflowTransition(previousStatus, 'CANCELLED');
+
+      const now = new Date();
+      const tasksToCancel = row.tasks.filter((t) => t.status === 'PENDING' || t.status === 'READY');
+      const inFlightCount = row.tasks.filter((t) => t.status === 'RUNNING').length;
+
+      if (tasksToCancel.length > 0) {
+        await tx.taskRun.updateMany({
+          where: {
+            id: { in: tasksToCancel.map((t) => t.id) },
+            status: { in: ['PENDING', 'READY'] },
+          },
+          data: {
+            status: 'CANCELLED',
+            retryAt: null,
+            finishedAt: now,
+          },
+        });
+
+        await tx.workflowEvent.createMany({
+          data: tasksToCancel.map((t) => ({
+            workflowRunId: id,
+            taskRunId: t.id,
+            eventType: 'TASK_CANCELLED',
+            payloadJson: {
+              taskKey: t.taskKey,
+              previousStatus: t.status,
+              reason: 'WORKFLOW_CANCELLED',
+            } as Prisma.InputJsonValue,
+          })),
+        });
+      }
+
+      const updated = await tx.workflowRun.update({
+        where: { id },
+        data: {
+          status: 'CANCELLED',
+          finishedAt: now,
+        },
+      });
+
+      await tx.workflowEvent.create({
+        data: {
+          workflowRunId: id,
+          eventType: 'WORKFLOW_CANCELLED',
+          payloadJson: {
+            previousStatus,
+            cancelledTaskCount: tasksToCancel.length,
+            inFlightTaskCount: inFlightCount,
+            ...(requestId ? { requestId } : {}),
+          } as Prisma.InputJsonValue,
+        },
+      });
+
+      const updatedStatuses = row.tasks.map((t) =>
+        t.status === 'PENDING' || t.status === 'READY'
+          ? ('CANCELLED' as TaskStatus)
+          : (t.status as TaskStatus),
+      );
+
+      return {
+        run: {
+          ...mapRun(updated),
+          taskSummary: buildTaskSummary(updatedStatuses),
+        },
+        alreadyCancelled: false,
+      };
+    });
   },
 };

@@ -9,6 +9,9 @@ export function createWorkflowRouter(controller: WorkflowController): Router {
   router.get('/:id', asyncHandler(controller.getById));
   router.get('/:id/tasks', asyncHandler(controller.listTasks));
   router.get('/:id/events', asyncHandler(controller.listEvents));
+  router.post('/:id/pause', asyncHandler(controller.pause));
+  router.post('/:id/resume', asyncHandler(controller.resume));
+  router.post('/:id/cancel', asyncHandler(controller.cancel));
 
   return router;
 }
