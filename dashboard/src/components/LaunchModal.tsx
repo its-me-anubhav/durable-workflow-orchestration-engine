@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Plus, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { FileText, Plus, Upload, X } from 'lucide-react';
 import { ApiClientError, apiClient } from '../api/client';
 import { WorkflowDefinition, WorkflowRun } from '../types';
 
@@ -9,6 +9,13 @@ interface LaunchModalProps {
   onClose: () => void;
   onDefinitionsUpdated: () => Promise<void>;
   onLaunched: (run: WorkflowRun, replayed: boolean) => void;
+}
+
+interface SelectedFileMeta {
+  name: string;
+  sizeBytes: number;
+  documentType: string;
+  sha256: string | null;
 }
 
 const PRESETS: Array<{
@@ -51,6 +58,36 @@ const PRESETS: Array<{
   },
 ];
 
+function inferDocumentType(file: File): string {
+  const parts = file.name.split('.');
+  if (parts.length > 1) {
+    const ext = parts[parts.length - 1]?.trim().toLowerCase();
+    if (ext) return ext;
+  }
+  return file.type || 'general';
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function computeFileSha256(file: File): Promise<string | null> {
+  if (!globalThis.crypto?.subtle) {
+    return null;
+  }
+  try {
+    const buffer = await file.arrayBuffer();
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', buffer);
+    return Array.from(new Uint8Array(digest))
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    return null;
+  }
+}
+
 export function LaunchModal({
   open,
   definitions,
@@ -61,9 +98,13 @@ export function LaunchModal({
   const [definitionId, setDefinitionId] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState('');
   const [inputText, setInputText] = useState(JSON.stringify(PRESETS[0].input, null, 2));
+  const [selectedFile, setSelectedFile] = useState<SelectedFileMeta | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [hashing, setHashing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (definitions.length > 0 && !definitions.some((d) => d.id === definitionId)) {
@@ -72,6 +113,55 @@ export function LaunchModal({
   }, [definitions, definitionId]);
 
   if (!open) return null;
+
+  async function handleFileSelected(file: File) {
+    setError(null);
+    setHashing(true);
+    try {
+      const documentType = inferDocumentType(file);
+      const sha256 = await computeFileSha256(file);
+
+      let baseObj: Record<string, unknown> = {};
+      try {
+        const current = JSON.parse(inputText) as unknown;
+        if (current && typeof current === 'object' && !Array.isArray(current)) {
+          baseObj = { ...(current as Record<string, unknown>) };
+        }
+      } catch {
+        baseObj = {};
+      }
+
+      const nextPayload: Record<string, unknown> = {
+        ...baseObj,
+        documentId: file.name,
+        documentType,
+        sizeBytes: file.size,
+        ...(sha256 ? { fileSha256: sha256 } : {}),
+        submittedBy:
+          typeof baseObj.submittedBy === 'string' && baseObj.submittedBy.trim().length > 0
+            ? baseObj.submittedBy
+            : 'anubhav@example.com',
+      };
+
+      setSelectedFile({
+        name: file.name,
+        sizeBytes: file.size,
+        documentType,
+        sha256,
+      });
+      setInputText(JSON.stringify(nextPayload, null, 2));
+    } finally {
+      setHashing(false);
+    }
+  }
+
+  function handleClearFile() {
+    setSelectedFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+    setInputText(JSON.stringify(PRESETS[0].input, null, 2));
+  }
 
   async function handleSeedDefault() {
     setSeeding(true);
@@ -173,6 +263,79 @@ export function LaunchModal({
           </div>
 
           <div className="form-group">
+            <label htmlFor="document-file-input">Choose Document File (Optional)</label>
+            <input
+              ref={fileInputRef}
+              id="document-file-input"
+              type="file"
+              accept=".pdf,.doc,.docx,.txt,.md,.png,.jpg,.jpeg,.json,.csv"
+              className="sr-only"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleFileSelected(file);
+              }}
+            />
+
+            {!selectedFile ? (
+              <div
+                className={`file-dropzone ${dragging ? 'dragging' : ''}`}
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragging(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void handleFileSelected(file);
+                }}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
+              >
+                <Upload size={18} />
+                <div>
+                  <strong>
+                    {hashing
+                      ? 'Reading file metadata & SHA-256...'
+                      : 'Click or drop a document (.pdf, .docx, .txt, .png)'}
+                  </strong>
+                  <p className="muted-xs">
+                    Extracts file name, type, byte size, and SHA-256 in-browser into Input JSON.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="file-selected-chip">
+                <div className="file-chip-info">
+                  <FileText size={16} />
+                  <div>
+                    <strong>{selectedFile.name}</strong>
+                    <span className="muted-xs">
+                      {selectedFile.documentType.toUpperCase()} · {formatBytes(selectedFile.sizeBytes)}
+                      {selectedFile.sha256 ? ` · sha256:${selectedFile.sha256.slice(0, 12)}...` : ''}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  onClick={handleClearFile}
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="form-group">
             <label>Demo Scenario Presets</label>
             <div className="preset-grid">
               {PRESETS.map((preset) => (
@@ -180,7 +343,11 @@ export function LaunchModal({
                   key={preset.id}
                   type="button"
                   className="preset-btn"
-                  onClick={() => setInputText(JSON.stringify(preset.input, null, 2))}
+                  onClick={() => {
+                    setSelectedFile(null);
+                    if (fileInputRef.current) fileInputRef.current.value = '';
+                    setInputText(JSON.stringify(preset.input, null, 2));
+                  }}
                 >
                   <strong>{preset.label}</strong>
                   <span>{preset.description}</span>
@@ -217,7 +384,11 @@ export function LaunchModal({
             <button type="button" className="btn btn-secondary" onClick={onClose}>
               Cancel
             </button>
-            <button type="submit" className="btn btn-primary" disabled={submitting || !definitionId}>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={submitting || hashing || !definitionId}
+            >
               {submitting ? 'Submitting...' : 'Launch Workflow'}
             </button>
           </div>

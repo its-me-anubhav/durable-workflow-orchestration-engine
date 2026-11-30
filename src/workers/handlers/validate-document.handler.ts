@@ -5,7 +5,7 @@ import { TaskExecutionContext } from '../task-registry';
 const validateDocumentInputSchema = z.object({
   documentId: z.string().trim().min(1, 'documentId is required'),
   documentType: z.string().trim().min(1).default('general'),
-  sizeBytes: z.number().int().positive().optional(),
+  sizeBytes: z.number().int().nonnegative().optional(),
 });
 
 /**
@@ -27,6 +27,7 @@ export async function validateDocumentHandler(
     validated: true,
     documentId: parsed.data.documentId,
     documentType: parsed.data.documentType,
+    ...(parsed.data.sizeBytes !== undefined ? { sizeBytes: parsed.data.sizeBytes } : {}),
     checkedAt: new Date().toISOString(),
   };
 }
