@@ -21,24 +21,27 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: builder
     profiles: ["full"]
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-workflow_user}:${POSTGRES_PASSWORD:-workflow_pass}@postgres:5432/${POSTGRES_DB:-workflow_engine}?schema=public
     depends_on:
       postgres:
         condition: service_healthy
-    command: ["npx", "prisma", "migrate", "deploy"]
+    command: ["./node_modules/.bin/prisma", "migrate", "deploy"]
     restart: "no"
 
   api:
     build:
       context: .
       dockerfile: Dockerfile
+      target: runner
     profiles: ["full"]
     environment:
       NODE_ENV: production
       PORT: 3000
       LOG_LEVEL: info
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
       DATABASE_URL: postgresql://${POSTGRES_USER:-workflow_user}:${POSTGRES_PASSWORD:-workflow_pass}@postgres:5432/${POSTGRES_DB:-workflow_engine}?schema=public
     ports:
       - "${PORT:-3000}:3000"
@@ -54,6 +57,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: runner
     profiles: ["full"]
     environment:
       NODE_ENV: production
@@ -61,6 +65,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-workflow_user}:${POSTGRES_PASSWORD:-workflow_pass}@postgres:5432/${POSTGRES_DB:-workflow_engine}?schema=public
       WORKER_POLL_INTERVAL_MS: ${WORKER_POLL_INTERVAL_MS:-500}
       WORKER_LEASE_DURATION_MS: ${WORKER_LEASE_DURATION_MS:-30000}
+      WORKER_RECOVERY_INTERVAL_MS: ${WORKER_RECOVERY_INTERVAL_MS:-5000}
     depends_on:
       postgres:
         condition: service_healthy
@@ -69,5 +74,24 @@ services:
     command: ["node", "dist/workers/worker.js"]
     restart: unless-stopped
 
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    environment:
+      API_DOMAIN: ${API_DOMAIN:-:80}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+    restart: unless-stopped
+
 volumes:
   postgres_data:
+  caddy_data:
+  caddy_config:

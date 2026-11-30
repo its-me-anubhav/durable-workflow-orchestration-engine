@@ -7,7 +7,14 @@ import {
   WorkflowStatus,
 } from '../types';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') ?? '';
+export const API_BASE =
+  (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') ?? '';
+
+export const SWAGGER_DOCS_URL = API_BASE
+  ? `${API_BASE}/docs`
+  : import.meta.env.DEV
+    ? 'http://localhost:3000/docs'
+    : '/docs';
 
 export class ApiClientError extends Error {
   public readonly status: number;

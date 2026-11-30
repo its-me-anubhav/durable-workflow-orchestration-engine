@@ -22,9 +22,9 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY prisma ./prisma
-RUN npx prisma generate
+COPY --chown=node:node --from=builder /app/node_modules/.prisma ./node_modules/.prisma
 
-COPY --from=builder /app/dist ./dist
+COPY --chown=node:node --from=builder /app/dist ./dist
 
 USER node
 EXPOSE 3000

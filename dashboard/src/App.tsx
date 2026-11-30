@@ -7,7 +7,7 @@ import {
   Plus,
   RefreshCw,
 } from 'lucide-react';
-import { apiClient } from './api/client';
+import { API_BASE, SWAGGER_DOCS_URL, apiClient } from './api/client';
 import { LaunchModal } from './components/LaunchModal';
 import { StatusBadge } from './components/StatusBadge';
 import { WorkflowInspector } from './components/WorkflowInspector';
@@ -93,7 +93,7 @@ export function App() {
       setApiError(
         err instanceof Error
           ? err.message
-          : 'Cannot reach API server on localhost:3000 — start `npm run dev`.',
+          : `Cannot reach API server (${API_BASE || 'http://localhost:3000'}). Verify the backend is running.`,
       );
     }
   }, [statusFilter, selectedId, loadSelectedDetails]);
@@ -157,7 +157,7 @@ export function App() {
           </button>
 
           <a
-            href="http://localhost:3000/docs"
+            href={SWAGGER_DOCS_URL}
             target="_blank"
             rel="noreferrer"
             className="btn btn-secondary"

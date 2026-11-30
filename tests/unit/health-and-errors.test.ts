@@ -26,6 +26,34 @@ describe('Foundation API: health, request IDs, and error middleware', () => {
     expect(res.headers['access-control-allow-headers']).toContain('Idempotency-Key');
   });
 
+  it('enforces CORS_ORIGINS allowlist when configured', async () => {
+    const previous = process.env.CORS_ORIGINS;
+    process.env.CORS_ORIGINS = 'https://workflow-inspector.vercel.app/';
+
+    try {
+      const app = createApp();
+      const allowedRes = await request(app)
+        .options('/api/workflows')
+        .set('Origin', 'https://workflow-inspector.vercel.app');
+      expect(allowedRes.status).toBe(204);
+      expect(allowedRes.headers['access-control-allow-origin']).toBe(
+        'https://workflow-inspector.vercel.app',
+      );
+
+      const blockedRes = await request(app)
+        .options('/api/workflows')
+        .set('Origin', 'https://evil.example.com');
+      expect(blockedRes.status).toBe(204);
+      expect(blockedRes.headers['access-control-allow-origin']).toBeUndefined();
+    } finally {
+      if (previous === undefined) {
+        delete process.env.CORS_ORIGINS;
+      } else {
+        process.env.CORS_ORIGINS = previous;
+      }
+    }
+  });
+
   it('unknown routes return structured 404 JSON error', async () => {
     const app = createApp();
     const res = await request(app).get('/does-not-exist');

@@ -1,0 +1,3 @@
+{$API_DOMAIN::80} {
+	reverse_proxy api:3000
+}

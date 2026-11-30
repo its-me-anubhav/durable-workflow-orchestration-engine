@@ -11,7 +11,10 @@ export const openApiSpec = {
     description:
       'REST API for defining DAG workflows, starting durable workflow runs, inspecting tasks/events, and controlling execution (pause, resume, cancel, manual task retry).',
   },
-  servers: [{ url: 'http://localhost:3000', description: 'Local development server' }],
+  servers: [
+    { url: '/', description: 'Current API host' },
+    { url: 'http://localhost:3000', description: 'Local development server' },
+  ],
   tags: [
     { name: 'Health', description: 'Liveness and readiness probes' },
     { name: 'Workflow Definitions', description: 'Versioned DAG workflow templates' },

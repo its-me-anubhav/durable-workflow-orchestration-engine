@@ -51,12 +51,32 @@ function requestContextMiddleware(req: Request, res: Response, next: NextFunctio
   next();
 }
 
+function parseAllowedOrigins(): Set<string> | null {
+  const raw = process.env.CORS_ORIGINS?.trim();
+  if (!raw) {
+    return null;
+  }
+
+  const origins = raw
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+
+  return origins.length > 0 ? new Set(origins) : null;
+}
+
 /**
  * Enables CORS for decoupled local/browser dashboard clients without external dependencies.
+ * When CORS_ORIGINS is set, restricts allowed origins to that comma-separated list.
  */
 function corsMiddleware(req: Request, res: Response, next: NextFunction): void {
   const origin = req.header('origin');
-  if (origin) {
+  const allowedOrigins = parseAllowedOrigins();
+  const normalizedOrigin = origin?.replace(/\/$/, '');
+  const isAllowed =
+    !allowedOrigins || (normalizedOrigin ? allowedOrigins.has(normalizedOrigin) : false);
+
+  if (origin && isAllowed) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');

@@ -181,6 +181,17 @@ docker compose --profile full up --build
 ```
 *(Starts PostgreSQL 16, runs `prisma migrate deploy`, and launches both `api` and `worker` containers.)*
 
+### Option C: Production Split (Backend on VPS via Docker Compose + Dashboard on Vercel)
+
+1. **VPS (PostgreSQL + Migrate + API + Worker + Automatic HTTPS via Caddy):**
+   Point your API domain (or `<VPS_IP>.sslip.io`) to your VPS IP and set `POSTGRES_PASSWORD`, `API_DOMAIN`, and `CORS_ORIGINS` in `.env`, then run:
+   ```bash
+   docker compose --profile full --profile tls up --build -d
+   ```
+   *(Expose ports `80`/`443`; keep port `5432` firewalled to localhost/internal Docker traffic.)*
+2. **Vercel (Workflow Inspector Dashboard):**
+   Import the repository in Vercel with **Root Directory** set to `dashboard`, build command `npm run build`, output directory `dist`, and environment variable `VITE_API_BASE_URL=https://<API_DOMAIN>`.
+
 ---
 
 ## Environment Variables
@@ -190,6 +201,8 @@ docker compose --profile full up --build
 | `NODE_ENV` | `development` | Runtime environment (`development`, `test`, `production`) |
 | `PORT` | `3000` | HTTP API listening port |
 | `LOG_LEVEL` | `info` | JSON logger level (`debug`, `info`, `warn`, `error`, `silent`) |
+| `CORS_ORIGINS` | *(allow all)* | Optional comma-separated allowed browser origins (e.g. Vercel URL) |
+| `API_DOMAIN` | `:80` | Optional hostname for automatic HTTPS certificates in Caddy (`--profile tls`) |
 | `DATABASE_URL` | *(required)* | PostgreSQL connection URI |
 | `TEST_DATABASE_URL` | `...workflow_engine_test` | Isolated PostgreSQL DB used by `npm run test:integration` and `npm run benchmark` |
 | `WORKER_ID` | `worker-<host>-<pid>` | Unique worker identifier stored on claimed leases |
@@ -236,7 +249,7 @@ Run the included sample workflows:
 ```bash
 npm run typecheck          # Strict TypeScript check across src, tests, scripts
 npm run lint               # ESLint across src, tests, scripts
-npm test                   # Unit & API validation tests (33 tests across 7 files)
+npm test                   # Unit & API validation tests (35 tests across 7 files)
 npm run test:integration   # Sequential PostgreSQL integration tests (13 tests across 5 files)
 ```
 
