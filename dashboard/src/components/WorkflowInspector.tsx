@@ -3,6 +3,8 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
+  Mail,
   Pause,
   Play,
   RotateCcw,
@@ -287,6 +289,27 @@ export function WorkflowInspector({
 
                     {task.outputJson && (
                       <div className="json-block">
+                        {typeof task.outputJson.previewUrl === 'string' &&
+                          /^https?:\/\//i.test(task.outputJson.previewUrl) && (
+                            <div className="email-preview-banner">
+                              <span>
+                                <Mail size={14} /> Real SMTP test email delivered (
+                                {typeof task.outputJson.deliveryMode === 'string'
+                                  ? task.outputJson.deliveryMode
+                                  : 'email'}
+                                )
+                              </span>
+                              <a
+                                href={task.outputJson.previewUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="btn btn-primary btn-xs"
+                              >
+                                Open Email Preview
+                                <ExternalLink size={12} />
+                              </a>
+                            </div>
+                          )}
                         <h4>Output JSON</h4>
                         <pre>{JSON.stringify(task.outputJson, null, 2)}</pre>
                       </div>

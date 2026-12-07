@@ -12,6 +12,25 @@ const server = app.listen(env.PORT, () => {
   });
 });
 
+server.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EADDRINUSE') {
+    logger.error(
+      `Port ${env.PORT} is already in use — stop the existing API process or change PORT`,
+      {
+        port: env.PORT,
+        errorCode: err.code,
+      },
+    );
+  } else {
+    logger.error('HTTP server failed to start', {
+      port: env.PORT,
+      errorCode: err.code,
+      errorMessage: err.message,
+    });
+  }
+  process.exit(1);
+});
+
 function shutdown(signal: string): void {
   logger.info('Shutdown signal received, closing HTTP server', { signal });
   server.close(async (err) => {

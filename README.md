@@ -213,6 +213,9 @@ docker compose --profile full up --build
 | `RETRY_INITIAL_DELAY_MS` | `1000` | Base retry backoff delay |
 | `RETRY_MAX_DELAY_MS` | `30000` | Maximum capped backoff delay |
 | `RETRY_BACKOFF_MULTIPLIER` | `2` | Exponential multiplier per failed attempt |
+| `MAIL_MODE` | `simulated` | Nodemailer mode: `simulated`, `ethereal` (test inbox preview URL), or `smtp` |
+| `SMTP_HOST` / `SMTP_PORT` | *(unset)* / `587` | Real SMTP host & port when sending emails via Nodemailer (`MAIL_MODE=smtp`) |
+| `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | *(unset)* | SMTP credentials and sender header (e.g. Gmail App Password) |
 
 ---
 
@@ -249,7 +252,7 @@ Run the included sample workflows:
 ```bash
 npm run typecheck          # Strict TypeScript check across src, tests, scripts
 npm run lint               # ESLint across src, tests, scripts
-npm test                   # Unit & API validation tests (35 tests across 7 files)
+npm test                   # Unit & API validation tests (39 tests across 8 files)
 npm run test:integration   # Sequential PostgreSQL integration tests (13 tests across 5 files)
 ```
 

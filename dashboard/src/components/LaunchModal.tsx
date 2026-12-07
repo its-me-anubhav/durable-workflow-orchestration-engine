@@ -97,6 +97,7 @@ export function LaunchModal({
 }: LaunchModalProps) {
   const [definitionId, setDefinitionId] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState('');
+  const [notificationEmail, setNotificationEmail] = useState('anubhav@example.com');
   const [inputText, setInputText] = useState(JSON.stringify(PRESETS[0].input, null, 2));
   const [selectedFile, setSelectedFile] = useState<SelectedFileMeta | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -138,9 +139,10 @@ export function LaunchModal({
         sizeBytes: file.size,
         ...(sha256 ? { fileSha256: sha256 } : {}),
         submittedBy:
-          typeof baseObj.submittedBy === 'string' && baseObj.submittedBy.trim().length > 0
+          notificationEmail.trim() ||
+          (typeof baseObj.submittedBy === 'string' && baseObj.submittedBy.trim().length > 0
             ? baseObj.submittedBy
-            : 'anubhav@example.com',
+            : 'anubhav@example.com'),
       };
 
       setSelectedFile({
@@ -160,7 +162,49 @@ export function LaunchModal({
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
-    setInputText(JSON.stringify(PRESETS[0].input, null, 2));
+    setInputText(
+      JSON.stringify(
+        {
+          ...PRESETS[0].input,
+          ...(notificationEmail.trim() ? { submittedBy: notificationEmail.trim() } : {}),
+        },
+        null,
+        2,
+      ),
+    );
+  }
+
+  function handleEmailChange(nextEmail: string) {
+    setNotificationEmail(nextEmail);
+    try {
+      const parsed = JSON.parse(inputText) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const updated = { ...(parsed as Record<string, unknown>) };
+        if (nextEmail.trim()) {
+          updated.submittedBy = nextEmail.trim();
+        } else {
+          delete updated.submittedBy;
+        }
+        setInputText(JSON.stringify(updated, null, 2));
+      }
+    } catch {
+      // Leave malformed manual JSON untouched while user is editing it
+    }
+  }
+
+  function handleInputTextChange(nextText: string) {
+    setInputText(nextText);
+    try {
+      const parsed = JSON.parse(nextText) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rawEmail = (parsed as Record<string, unknown>).submittedBy;
+        if (typeof rawEmail === 'string') {
+          setNotificationEmail(rawEmail);
+        }
+      }
+    } catch {
+      // Ignore while JSON is mid-edit
+    }
   }
 
   async function handleSeedDefault() {
@@ -346,7 +390,16 @@ export function LaunchModal({
                   onClick={() => {
                     setSelectedFile(null);
                     if (fileInputRef.current) fileInputRef.current.value = '';
-                    setInputText(JSON.stringify(preset.input, null, 2));
+                    const payload =
+                      preset.id === 'invalid'
+                        ? preset.input
+                        : {
+                            ...preset.input,
+                            ...(notificationEmail.trim()
+                              ? { submittedBy: notificationEmail.trim() }
+                              : {}),
+                          };
+                    setInputText(JSON.stringify(payload, null, 2));
                   }}
                 >
                   <strong>{preset.label}</strong>
@@ -354,6 +407,17 @@ export function LaunchModal({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="notification-email">Notification Email (submittedBy)</label>
+            <input
+              id="notification-email"
+              type="email"
+              placeholder="recipient@example.com"
+              value={notificationEmail}
+              onChange={(e) => handleEmailChange(e.target.value)}
+            />
           </div>
 
           <div className="form-group">
@@ -373,7 +437,7 @@ export function LaunchModal({
               id="input-json"
               rows={6}
               value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
+              onChange={(e) => handleInputTextChange(e.target.value)}
               spellCheck={false}
             />
           </div>

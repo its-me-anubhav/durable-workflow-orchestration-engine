@@ -796,3 +796,24 @@ pre {
 .file-chip-info span {
   display: block;
 }
+
+.email-preview-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(34, 197, 94, 0.4);
+  background: rgba(34, 197, 94, 0.12);
+  color: #bbf7d0;
+  font-size: 0.82rem;
+}
+
+.email-preview-banner span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
