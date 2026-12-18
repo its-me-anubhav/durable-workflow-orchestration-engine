@@ -1,9 +1,14 @@
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app';
 import { BadRequestError } from '../../src/errors/app-error';
+import { logger } from '../../src/observability/logger';
 
 describe('Foundation API: health, request IDs, and error middleware', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('GET /health returns 200 and preserves incoming x-request-id', async () => {
     const app = createApp();
     const res = await request(app).get('/health').set('x-request-id', 'req-test-123');
@@ -114,5 +119,37 @@ describe('Foundation API: health, request IDs, and error middleware', () => {
     expect(zodRes.status).toBe(400);
     expect(zodRes.body.error.code).toBe('VALIDATION_ERROR');
     expect(zodRes.body.error.details).toHaveLength(1);
+  });
+
+  it('logs routine health/ready and 304 polling at debug while logging errors and 200 data routes at info', async () => {
+    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
+    const infoSpy = vi.spyOn(logger, 'info').mockImplementation(() => undefined);
+
+    const healthyApp = createApp({
+      checkDatabaseReadiness: async () => true,
+    });
+
+    await request(healthyApp).get('/health');
+    await request(healthyApp).get('/ready');
+    expect(debugSpy).toHaveBeenCalledTimes(2);
+    expect(infoSpy).not.toHaveBeenCalled();
+
+    const firstDoc = await request(healthyApp).get('/api/openapi.json');
+    expect(firstDoc.status).toBe(200);
+    expect(infoSpy).toHaveBeenCalledTimes(1);
+
+    const etag = firstDoc.headers.etag;
+    if (etag) {
+      await request(healthyApp).get('/api/openapi.json').set('If-None-Match', etag);
+      expect(debugSpy).toHaveBeenCalledTimes(3);
+      expect(infoSpy).toHaveBeenCalledTimes(1);
+    }
+
+    const downApp = createApp({
+      checkDatabaseReadiness: async () => false,
+    });
+    const downRes = await request(downApp).get('/ready');
+    expect(downRes.status).toBe(503);
+    expect(infoSpy).toHaveBeenCalledTimes(2);
   });
 });

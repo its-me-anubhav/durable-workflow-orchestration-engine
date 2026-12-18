@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Database,
@@ -44,6 +44,14 @@ export function App() {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [launchOpen, setLaunchOpen] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedId;
+
+  const hasActiveWorkflow =
+    workflows.some((r) => r.status === 'RUNNING' || r.status === 'PAUSED') ||
+    selectedRun?.status === 'RUNNING' ||
+    selectedRun?.status === 'PAUSED';
+  const pollIntervalMs = hasActiveWorkflow ? 1500 : 5000;
 
   const loadDefinitions = useCallback(async () => {
     const res = await apiClient.listDefinitions();
@@ -61,34 +69,90 @@ export function App() {
     setSelectedEvents(eventsRes.data);
   }, []);
 
-  const refreshAll = useCallback(async () => {
-    try {
-      const [readyRes, defsRes, listRes] = await Promise.all([
-        apiClient.checkReadiness().catch(() => null),
-        apiClient.listDefinitions(),
-        apiClient.listWorkflows(statusFilter === 'ALL' ? undefined : statusFilter),
-      ]);
+  const refreshAll = useCallback(
+    async (includeDefinitions = false) => {
+      try {
+        const [readyRes, listRes, defsRes] = await Promise.all([
+          apiClient.checkReadiness().catch(() => null),
+          apiClient.listWorkflows(statusFilter === 'ALL' ? undefined : statusFilter),
+          includeDefinitions ? apiClient.listDefinitions() : Promise.resolve(null),
+        ]);
 
-      setReadiness(readyRes);
-      setDefinitions(defsRes.data);
-      setWorkflows(listRes.data);
-      setApiError(null);
-
-      const targetId =
-        selectedId && listRes.data.some((r) => r.id === selectedId)
-          ? selectedId
-          : (listRes.data[0]?.id ?? null);
-
-      if (targetId) {
-        if (targetId !== selectedId) {
-          setSelectedId(targetId);
+        setReadiness(readyRes);
+        if (defsRes) {
+          setDefinitions(defsRes.data);
         }
-        await loadSelectedDetails(targetId);
-      } else {
-        setSelectedRun(null);
-        setSelectedTasks([]);
-        setSelectedEvents([]);
+        setWorkflows(listRes.data);
+        setApiError(null);
+
+        const currentSelectedId = selectedIdRef.current;
+        const targetId =
+          currentSelectedId && listRes.data.some((r) => r.id === currentSelectedId)
+            ? currentSelectedId
+            : (listRes.data[0]?.id ?? null);
+
+        if (targetId) {
+          if (targetId !== currentSelectedId) {
+            selectedIdRef.current = targetId;
+            setSelectedId(targetId);
+          }
+          await loadSelectedDetails(targetId);
+        } else {
+          selectedIdRef.current = null;
+          setSelectedId(null);
+          setSelectedRun(null);
+          setSelectedTasks([]);
+          setSelectedEvents([]);
+        }
+      } catch (err) {
+        setApiError(
+          err instanceof Error
+            ? err.message
+            : `Cannot reach API server (${API_BASE || 'http://localhost:3000'}). Verify the backend is running.`,
+        );
       }
+    },
+    [statusFilter, loadSelectedDetails],
+  );
+
+  useEffect(() => {
+    void refreshAll(true);
+  }, [refreshAll]);
+
+  useEffect(() => {
+    if (!autoRefresh) return undefined;
+
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshAll(false);
+      }
+    }, pollIntervalMs);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshAll(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [autoRefresh, pollIntervalMs, refreshAll]);
+
+  function openLaunchModal() {
+    setLaunchOpen(true);
+    void loadDefinitions().catch(() => undefined);
+  }
+
+  async function handleSelectWorkflow(id: string) {
+    selectedIdRef.current = id;
+    setSelectedId(id);
+    setBanner(null);
+    try {
+      await loadSelectedDetails(id);
+      setApiError(null);
     } catch (err) {
       setApiError(
         err instanceof Error
@@ -96,24 +160,6 @@ export function App() {
           : `Cannot reach API server (${API_BASE || 'http://localhost:3000'}). Verify the backend is running.`,
       );
     }
-  }, [statusFilter, selectedId, loadSelectedDetails]);
-
-  useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
-
-  useEffect(() => {
-    if (!autoRefresh) return undefined;
-    const timer = setInterval(() => {
-      void refreshAll();
-    }, 1500);
-    return () => clearInterval(timer);
-  }, [autoRefresh, refreshAll]);
-
-  async function handleSelectWorkflow(id: string) {
-    setSelectedId(id);
-    setBanner(null);
-    await loadSelectedDetails(id);
   }
 
   return (
@@ -144,13 +190,13 @@ export function App() {
               onChange={(e) => setAutoRefresh(e.target.checked)}
             />
             <Activity size={14} />
-            <span>Live Poll (1.5s)</span>
+            <span>{hasActiveWorkflow ? 'Live Poll (1.5s)' : 'Live Poll (Idle 5s)'}</span>
           </label>
 
           <button
             type="button"
             className="btn btn-secondary"
-            onClick={() => void refreshAll()}
+            onClick={() => void refreshAll(true)}
             title="Refresh now"
           >
             <RefreshCw size={15} />
@@ -166,7 +212,7 @@ export function App() {
             <ExternalLink size={14} />
           </a>
 
-          <button type="button" className="btn btn-primary" onClick={() => setLaunchOpen(true)}>
+          <button type="button" className="btn btn-primary" onClick={openLaunchModal}>
             <Plus size={16} />
             Start Workflow
           </button>
@@ -208,7 +254,7 @@ export function App() {
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  onClick={() => setLaunchOpen(true)}
+                  onClick={openLaunchModal}
                 >
                   <Plus size={14} />
                   Start First Workflow
@@ -249,7 +295,7 @@ export function App() {
               workflow={selectedRun}
               tasks={selectedTasks}
               events={selectedEvents}
-              onUpdated={refreshAll}
+              onUpdated={() => refreshAll(false)}
             />
           ) : (
             <div className="panel empty-inspector">
@@ -259,7 +305,7 @@ export function App() {
                 Submit a new workflow run to watch DAG tasks execute, retry transient failures, and
                 stream PostgreSQL audit events live.
               </p>
-              <button type="button" className="btn btn-primary" onClick={() => setLaunchOpen(true)}>
+              <button type="button" className="btn btn-primary" onClick={openLaunchModal}>
                 <Plus size={16} />
                 Start Workflow Run
               </button>
@@ -274,13 +320,14 @@ export function App() {
         onClose={() => setLaunchOpen(false)}
         onDefinitionsUpdated={loadDefinitions}
         onLaunched={(run, replayed) => {
+          selectedIdRef.current = run.id;
           setSelectedId(run.id);
           setBanner(
             replayed
               ? `Idempotent replay matched existing workflow ${run.id}.`
               : `Workflow ${run.id} created and queued for workers.`,
           );
-          void refreshAll();
+          void refreshAll(false);
         }}
       />
     </div>

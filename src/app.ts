@@ -39,7 +39,13 @@ function requestContextMiddleware(req: Request, res: Response, next: NextFunctio
 
   const startedAt = Date.now();
   res.on('finish', () => {
-    logger.info('HTTP request completed', {
+    const isQuietPoll =
+      req.method === 'GET' &&
+      res.statusCode < 400 &&
+      (res.statusCode === 304 || req.originalUrl === '/health' || req.originalUrl === '/ready');
+    const log = isQuietPoll ? logger.debug : logger.info;
+
+    log('HTTP request completed', {
       requestId,
       method: req.method,
       path: req.originalUrl,
