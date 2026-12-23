@@ -18,7 +18,7 @@ echo "3. Start workflow run with Idempotency-Key"
 RUN_RESPONSE=$(curl -sS -X POST "$BASE_URL/api/workflows" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: demo-doc-001" \
-  -d "{\"definitionId\":\"$DEF_ID\",\"input\":{\"documentId\":\"invoice-2026-01\",\"submittedBy\":\"anubhav@example.com\"}}")
+  -d "{\"definitionId\":\"$DEF_ID\",\"input\":{\"documentId\":\"invoice-2026-01\",\"submittedBy\":\"anubhavshakya543@gmail.com\"}}")
 echo "$RUN_RESPONSE" | jq .
 WORKFLOW_ID=$(echo "$RUN_RESPONSE" | jq -r '.data.id')
 

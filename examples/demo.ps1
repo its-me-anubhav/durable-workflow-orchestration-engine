@@ -20,7 +20,7 @@ $key = "demo-$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
 $run = Invoke-RestMethod -Method Post -Uri "$baseUrl/api/workflows" `
   -Headers @{ "Idempotency-Key" = $key } `
   -ContentType "application/json" `
-  -Body "{`"definitionId`":`"$defId`",`"input`":{`"documentId`":`"invoice-2026-01`",`"submittedBy`":`"anubhav@example.com`"}}"
+  -Body "{`"definitionId`":`"$defId`",`"input`":{`"documentId`":`"invoice-2026-01`",`"submittedBy`":`"anubhavshakya543@gmail.com`"}}"
 
 $wfId = $run.data.id
 Write-Host "Started workflow: $wfId"

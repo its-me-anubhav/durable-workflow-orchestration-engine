@@ -245,7 +245,7 @@ export const openApiSpec = {
           input: {
             type: 'object',
             additionalProperties: true,
-            example: { documentId: 'doc-101', submittedBy: 'anubhav@example.com' },
+            example: { documentId: 'doc-101', submittedBy: 'anubhavshakya543@gmail.com' },
           },
         },
       },

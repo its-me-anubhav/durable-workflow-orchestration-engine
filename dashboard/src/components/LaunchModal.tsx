@@ -18,6 +18,8 @@ interface SelectedFileMeta {
   sha256: string | null;
 }
 
+const DEFAULT_NOTIFICATION_EMAIL = 'anubhavshakya543@gmail.com';
+
 const PRESETS: Array<{
   id: string;
   label: string;
@@ -28,7 +30,7 @@ const PRESETS: Array<{
     id: 'happy',
     label: 'Happy Path',
     description: 'Runs validate -> process -> approval -> notify cleanly.',
-    input: { documentId: 'invoice-2026-01', submittedBy: 'anubhav@example.com' },
+    input: { documentId: 'invoice-2026-01', submittedBy: DEFAULT_NOTIFICATION_EMAIL },
   },
   {
     id: 'retry',
@@ -36,7 +38,7 @@ const PRESETS: Array<{
     description: 'Fails notify twice transiently, backs off, and succeeds on attempt 3.',
     input: {
       documentId: 'retry-demo-1',
-      submittedBy: 'anubhav@example.com',
+      submittedBy: DEFAULT_NOTIFICATION_EMAIL,
       simulateTransientFailures: { notify: 2 },
     },
   },
@@ -46,7 +48,7 @@ const PRESETS: Array<{
     description: 'Holds process RUNNING for 12s so you can test Pause, Cancel, or worker crash.',
     input: {
       documentId: 'slow-demo-1',
-      submittedBy: 'anubhav@example.com',
+      submittedBy: DEFAULT_NOTIFICATION_EMAIL,
       simulateDelayMs: { process: 12000 },
     },
   },
@@ -97,7 +99,7 @@ export function LaunchModal({
 }: LaunchModalProps) {
   const [definitionId, setDefinitionId] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState('');
-  const [notificationEmail, setNotificationEmail] = useState('anubhav@example.com');
+  const [notificationEmail, setNotificationEmail] = useState(DEFAULT_NOTIFICATION_EMAIL);
   const [inputText, setInputText] = useState(JSON.stringify(PRESETS[0].input, null, 2));
   const [selectedFile, setSelectedFile] = useState<SelectedFileMeta | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -142,7 +144,7 @@ export function LaunchModal({
           notificationEmail.trim() ||
           (typeof baseObj.submittedBy === 'string' && baseObj.submittedBy.trim().length > 0
             ? baseObj.submittedBy
-            : 'anubhav@example.com'),
+            : DEFAULT_NOTIFICATION_EMAIL),
       };
 
       setSelectedFile({
