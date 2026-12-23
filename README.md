@@ -192,6 +192,13 @@ docker compose --profile full up --build
 2. **Vercel (Workflow Inspector Dashboard):**
    Import the repository in Vercel with **Root Directory** set to `dashboard`, build command `npm run build`, output directory `dist`, and environment variable `VITE_API_BASE_URL=https://<API_DOMAIN>`.
 
+### Option D: Railway (PostgreSQL + API + Background Worker) + Vercel (Dashboard)
+
+1. **Railway:** Provision **PostgreSQL**, then add two services from this repo:
+   - **API Service:** Pre-Deploy Command `npx prisma migrate deploy`, Healthcheck `/health`, Generate Domain, env `DATABASE_URL=${{Postgres.DATABASE_URL}}`, `MAIL_MODE=ethereal`, `CORS_ORIGINS=https://<your-vercel-app>.vercel.app`.
+   - **Worker Service:** Start Command `node dist/workers/worker.js`, env `DATABASE_URL=${{Postgres.DATABASE_URL}}`, `MAIL_MODE=ethereal`.
+2. **Vercel:** Deploy `dashboard/` with `VITE_API_BASE_URL=https://<your-railway-api-domain>`.
+
 ---
 
 ## Environment Variables

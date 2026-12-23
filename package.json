@@ -22,6 +22,7 @@
     "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\" \"scripts/**/*.ts\"",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
+    "prisma:deploy": "prisma migrate deploy",
     "prisma:status": "prisma migrate status"
   },
   "dependencies": {
@@ -29,6 +30,7 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "nodemailer": "^10.6.4",
+    "prisma": "^6.6.0",
     "swagger-ui-express": "^5.0.1",
     "zod": "^3.24.2"
   },
@@ -43,7 +45,6 @@
     "autocannon": "^9.0.0",
     "eslint": "^9.22.0",
     "prettier": "^3.5.3",
-    "prisma": "^6.6.0",
     "supertest": "^7.0.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
